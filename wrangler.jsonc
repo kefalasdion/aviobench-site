@@ -86,10 +86,10 @@
 			},
 			// Secrets are set with `wrangler secret put <NAME> --env production` and are
 			// never written in this file. A deploy is refused if one listed here is
-			// missing. TURNSTILE_SECRET is the "are you a person?" check. The two for
-			// sign-in, GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, belong in this list
-			// once they have been set; until then the site says sign-in is not open yet.
-			"secrets": { "required": ["TURNSTILE_SECRET"] }
+			// missing. GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET come from the GitHub
+			// OAuth app that signs people in; TURNSTILE_SECRET is the "are you a person?"
+			// check on "Report as spam".
+			"secrets": { "required": ["GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "TURNSTILE_SECRET"] }
 		}
 	}
 }

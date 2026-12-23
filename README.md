@@ -160,9 +160,9 @@ applies new migrations to the live database first.
 Three secrets live only in Cloudflare (`npx wrangler secret put <NAME> --env production`):
 
 - `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`: from a GitHub OAuth app with
-  homepage `https://aviobench.com` and callback `https://aviobench.com/auth/callback`.
-  Until both are set the site can be read, and "Sign in" says that sign-in is not
-  switched on yet.
+  homepage `https://aviobench.com` and the one exact callback
+  `https://aviobench.com/auth/callback` (no wildcard matching). If either is empty
+  the site can still be read, and "Sign in" says that sign-in is not switched on yet.
 - `TURNSTILE_SECRET`: the secret half of the Turnstile widget whose site key is in
   `wrangler.jsonc`.
 
