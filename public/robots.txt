@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /new
+Disallow: /signin
+Disallow: /auth/
+
+Sitemap: https://aviobench.com/sitemap.xml

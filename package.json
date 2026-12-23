@@ -1,0 +1,26 @@
+{
+  "name": "aviobench-site",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8799",
+    "db:local": "wrangler d1 migrations apply aviobench --local",
+    "db:live": "wrangler d1 migrations apply aviobench --remote --env production",
+    "types": "wrangler types",
+    "stamp": "node scripts/stamp-assets.mjs",
+    "pretypecheck": "npm run stamp && npm run types",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test",
+    "pretest": "npm run stamp",
+    "test": "vitest run",
+    "deploy": "wrangler deploy --env production"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@fontsource/b612": "^5.3.1",
+    "@fontsource/b612-mono": "^5.3.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  }
+}

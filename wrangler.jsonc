@@ -1,0 +1,95 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+
+	// The top level is the LOCAL PREVIEW and the tests. It has no web address,
+	// so it cannot be reached from the internet even if deployed by mistake.
+	// The real site is the "production" environment further down.
+	"name": "aviobench-local",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-17",
+	"compatibility_flags": ["nodejs_compat"],
+
+	// Stylesheet, script, fonts, icons, link-preview picture and robots.txt.
+	// Everything else is rendered by the Worker.
+	"assets": { "directory": "./public" },
+
+	// Before the preview starts, before a deploy, and whenever a file in public/
+	// changes: refresh the fingerprints pages use to link to those files, so
+	// nobody is ever shown an old copy.
+	"build": { "command": "node scripts/stamp-assets.mjs", "watch_dir": "public" },
+
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "aviobench",
+			"database_id": "00000000-0000-0000-0000-000000000000", // local only, never a real database
+			"migrations_dir": "migrations"
+		}
+	],
+
+	"ratelimits": [
+		// Speed limits per visitor address, so nobody can hammer the sign-in or the forms.
+		{ "name": "SIGNIN_LIMIT", "namespace_id": "248101", "simple": { "limit": 20, "period": 60 } },
+		{ "name": "FORM_LIMIT", "namespace_id": "248102", "simple": { "limit": 60, "period": 60 } }
+	],
+
+	"vars": {
+		// GitHub numeric account ids that may remove any post and block accounts.
+		// An id is used, not a username, because usernames can be renamed and reused.
+		"ADMIN_GITHUB_IDS": "248001781",
+		"CONTACT_EMAIL": "dennis@aviobench.com",
+		// The "are you a person?" check on "Report as spam" (Cloudflare Turnstile).
+		// The site key is public. Its secret half is TURNSTILE_SECRET (.dev.vars here,
+		// a Worker secret on the real site). An answer counts only if it was made on
+		// one of these host names.
+		"TURNSTILE_SITE_KEY": "0x4AAAAAAG-vLTk1zItg5yRy",
+		"TURNSTILE_HOSTNAMES": "localhost,127.0.0.1"
+	},
+
+	"workers_dev": false,
+	"preview_urls": false,
+
+	"observability": {
+		"enabled": true,
+		"logs": { "enabled": true, "head_sampling_rate": 1 },
+		"traces": { "enabled": true, "head_sampling_rate": 0.1 }
+	},
+
+	"env": {
+		// The real site: `npm run deploy` (wrangler deploy --env production).
+		"production": {
+			"name": "aviobench",
+			"routes": [
+				{ "pattern": "aviobench.com", "custom_domain": true },
+				{ "pattern": "www.aviobench.com", "custom_domain": true }
+			],
+			"d1_databases": [
+				{
+					"binding": "DB",
+					"database_name": "aviobench",
+					// The live database, created with `wrangler d1 create aviobench --jurisdiction eu`:
+					// its data is stored and processed in the EU.
+					"database_id": "b54a4a7a-90ee-4df1-ae87-d4e84c6eb95d",
+					"migrations_dir": "migrations"
+				}
+			],
+			"ratelimits": [
+				// Speed limits per visitor address, so nobody can hammer the sign-in or the forms.
+				{ "name": "SIGNIN_LIMIT", "namespace_id": "248101", "simple": { "limit": 20, "period": 60 } },
+				{ "name": "FORM_LIMIT", "namespace_id": "248102", "simple": { "limit": 60, "period": 60 } }
+			],
+			"vars": {
+				"ADMIN_GITHUB_IDS": "248001781",
+				"CONTACT_EMAIL": "dennis@aviobench.com",
+				"TURNSTILE_SITE_KEY": "0x4AAAAAAG-vLTk1zItg5yRy",
+				"TURNSTILE_HOSTNAMES": "aviobench.com"
+			},
+			// Secrets are set with `wrangler secret put <NAME> --env production` and are
+			// never written in this file. A deploy is refused if one listed here is
+			// missing. TURNSTILE_SECRET is the "are you a person?" check. The two for
+			// sign-in, GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, belong in this list
+			// once they have been set; until then the site says sign-in is not open yet.
+			"secrets": { "required": ["TURNSTILE_SECRET"] }
+		}
+	}
+}

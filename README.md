@@ -1,0 +1,170 @@
+# AvioBench (aviobench.com)
+
+The code of [aviobench.com](https://aviobench.com): a public feed where aviation
+developers post their AI benchmarks and the results. One Cloudflare Worker renders
+every page; the data is in one D1 database. Two small scripts run in the visitor's
+browser: `public/feed.js` loads older posts into the feed as the reader scrolls, and
+`public/report.js` shows the "are you a person?" check when someone reports a post.
+Everything else works without scripts.
+
+AvioBench is an independent project maintained by the community. It is not owned by
+any company. The pages say so.
+
+- **Found a problem or have an idea?** Open an issue. Code changes from outside are
+  not taken in for now; say what you need in an issue first.
+- **Found a security hole?** Please do not post it publicly. See [SECURITY.md](SECURITY.md).
+- **Licence:** the code is under the [MIT licence](LICENSE). The AvioBench name and
+  the windsock logo (the files in `brand/`, and the icons and link-preview picture
+  in `public/`) are not part of that: please use your own name and mark for a copy
+  of the site.
+
+## How it works
+
+- Anyone can read. To post, a developer signs in with GitHub (public profile only).
+  That is the only way to sign in.
+- A post appears in the feed at once, drawn as a dark "display" with its best
+  results as bars. Its author can edit it, add or remove results, or delete it.
+- Every post has a category. The developer picks one that exists or types a new
+  one. Six starter categories are created with the database; a developer-made
+  category disappears when its last post goes.
+- Posting takes two steps. Step 1 is the form: it marks each needed field
+  "to fill" or "filled" and lists what is still missing (done in the stylesheet,
+  no script). Step 2 shows the post exactly as it will look; nothing is saved
+  until "Post it now" is pressed. "Change something" goes back with everything kept.
+- The feed shows ten posts at a time. Near the end of them `public/feed.js` asks
+  `/more?before=<id>` for the next ten and adds them, like a social feed. Without
+  the script the same link ("Show older posts") opens them as a page. On a narrow
+  screen the side boxes wait until every post is shown.
+- The logo is a windsock in a light wind (its stripes double as chart bars). It is
+  drawn by `brand/marks.py`, which also holds two alternatives; the shapes are copied
+  into `MARK` in `src/views.ts`, `public/favicon.svg` and `brand/`.
+  `brand/logo-options.html` shows the three directions side by side; the owner
+  chose the windsock.
+- Small pictures of the site: browser-tab icons (`favicon.svg`, `favicon.ico`,
+  `favicon-48.png`), phone home-screen icons (`apple-touch-icon.png`, `icon-*.png`,
+  named in `/site.webmanifest`), and the picture shown when a link is shared
+  (`public/share.png`, 1200 x 630, a screenshot of `brand/share.html`). One share
+  picture serves every page; posts do not have their own.
+- Nobody uploads a graph. The developer types in the results (AI model and
+  score) on the posting form, and the site draws the bars from those numbers.
+  At least one result is needed; "Add another model" grows the form up to 20.
+  The form also asks for the test date, which is saved with each of those results.
+  More results, each with its own test date and an optional evidence link, can be added on the post,
+  whose last result cannot be removed.
+- Every result is a number from 0 to 100, higher is better. That is what makes
+  the model scores possible.
+- A post's graph is **bars** (one score per model, the default) or **dots**: each
+  model's score set against a second number the author names, such as cost or time
+  per task. With dots every result also carries that second number (zero or more,
+  typed plainly). The plot is plain HTML placed with the `px0…px100` / `py0…py100`
+  classes at the end of `public/styles.css`, since the site allows no inline styles.
+  `scaleFor` in `src/views.ts` chooses the bottom scale: even steps from zero, or,
+  when the numbers span 20 times or more, steps of ten times. Dots carry the place
+  number shown in the list of results; the first twelve are numbered, and the feed
+  card draws up to twelve. A post switched to dots later keeps its old results in
+  the list, but only results with a second number are drawn. Model scores on
+  `/models` use the 0 to 100 score only.
+- To keep spam out: one account can post up to five benchmarks in 24 hours, and a
+  GitHub account must be three days old before it can post (the date GitHub gives
+  at sign-in is kept for this). The site's owner is not limited. Older limits stay:
+  30 benchmarks per account, 200 results per benchmark, 20 reports a day.
+- "Report as spam" asks Cloudflare Turnstile to confirm that a person is sending
+  the report. The check is fetched only when the report box is opened
+  (`public/report.js`), and that one page alone may load Cloudflare's script and
+  frame. The Worker then asks Cloudflare whether the answer is real, made for this
+  button and made on this site; anything else is refused. Settings:
+  `TURNSTILE_SITE_KEY` and `TURNSTILE_HOSTNAMES` in `wrangler.jsonc`, the secret
+  `TURNSTILE_SECRET` in `.dev.vars` locally and as a Worker secret on the real site.
+- `/models` builds a score card per AI model from all posts: best result per
+  benchmark, averaged per category, and the total is the average of the category
+  scores. Model names are matched ignoring capitals, spaces and punctuation.
+- `/mine` ("My benchmarks", in the menu when signed in) lists the developer's
+  own posts with Edit details, Add results and Delete for each.
+- Every post has a "Report as spam" button (sign-in needed, one report per
+  person per post). Reports land on `/moderation`, where a moderator keeps the
+  post, deletes it, or blocks the account. The menu shows how many are waiting.
+- The pages name no person: the site is "maintained by the community", with one
+  contact address (`CONTACT_EMAIL`).
+- The owner (GitHub ids in `ADMIN_GITHUB_IDS`) is always a moderator and is the
+  only one who can add or remove moderators, by GitHub username, on `/moderation`.
+  A person must have signed in once before they can be added. Moderators can
+  delete any post, block ordinary accounts and deal with reports; they cannot
+  edit other people's posts, block the owner, or block each other.
+- Nobody but its author can change a post or its results, the owner included.
+- No picture uploads. Profile pictures are the developer's public GitHub picture,
+  passed on by the site itself (`/avatar/<id>`), so a visitor's browser never
+  contacts GitHub.
+
+## Run it on your machine
+
+```bash
+cp .dev.vars.example .dev.vars   # first time only: switches on the preview sign-in
+npm install
+npm run db:local                 # first time, and after adding a migration
+npm run dev                      # http://localhost:8799
+```
+
+The preview sign-in replaces GitHub locally and only answers on localhost. Its
+one button signs you in as the site owner.
+
+### Saved copies (caching)
+
+Pages are never reused from a saved copy. The files a page links to (stylesheet,
+script, icons, link-preview picture) carry a fingerprint of their contents on the
+end of their address, for example `styles.css?v=16e33a5c0e`, so a changed file is
+fetched at once; browsers may otherwise keep them for a day (`public/_headers`).
+
+The fingerprints are in `src/asset-versions.ts`, written by
+`scripts/stamp-assets.mjs`. It runs by itself before the preview starts, when a
+file in `public/` changes while the preview runs, and before a deploy (`build` in
+`wrangler.jsonc`). A new linked file must be added to the list in that script.
+
+## Protection
+
+- Only `https://aviobench.com` is served. Plain http, `www` and any other host name
+  are sent there, and browsers are told to use https for a year (HSTS). The same
+  is set on the domain in Cloudflare ("Always use HTTPS" on, TLS 1.2 at least).
+- Every page forbids scripts, styles, pictures and form targets from anywhere but
+  the site itself (Content-Security-Policy), cannot be shown inside another site,
+  and is kept apart from other sites' windows.
+- Every form must come from the site's own pages (same-origin check), and is read
+  with a size limit.
+- Per visitor address: 20 sign-in steps a minute, 60 form posts a minute
+  (`ratelimits` in `wrangler.jsonc`). Over that the visitor sees "Slow down a
+  little". Reading is not limited.
+- Text is cleaned of invisible and direction-flipping characters before it is
+  stored, and everything shown is escaped (`src/html.ts`). Links may only be
+  http or https.
+- Nothing secret is stored by the site: no passwords, no email addresses. Sign-in
+  tokens are stored only as a one-way fingerprint. The two GitHub codes live in
+  Cloudflare's secret store, never in this folder.
+- Mail from the domain is protected against forgery (SPF, DKIM and a DMARC rule
+  that quarantines mail failing both), and the domain's address book is signed (DNSSEC).
+
+## Checks
+
+```bash
+npm test          # 78 behaviour checks, including who may change what
+npm run typecheck
+```
+
+`worker-configuration.d.ts` (the types of the site's settings) is not kept in the
+repository: `wrangler types` writes it again before every type check.
+
+## The real site
+
+`npm run deploy` publishes the `production` environment in `wrangler.jsonc` to
+aviobench.com (and `www`, which is sent on to the main address). `npm run db:live`
+applies new migrations to the live database first.
+
+Three secrets live only in Cloudflare (`npx wrangler secret put <NAME> --env production`):
+
+- `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`: from a GitHub OAuth app with
+  homepage `https://aviobench.com` and callback `https://aviobench.com/auth/callback`.
+  Until both are set the site can be read, and "Sign in" says that sign-in is not
+  switched on yet.
+- `TURNSTILE_SECRET`: the secret half of the Turnstile widget whose site key is in
+  `wrangler.jsonc`.
+
+To run a copy of your own, change the name, the routes, the database id, the owner's
+GitHub id, the contact address and the Turnstile site key in `wrangler.jsonc`.

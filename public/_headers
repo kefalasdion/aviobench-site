@@ -1,0 +1,35 @@
+# How long a browser may reuse its saved copy of a file before asking again.
+#
+# Pages themselves are never reused: every visit gets a fresh one. Each page
+# links to the files below with a fingerprint of the file's contents on the end
+# of the address (see scripts/stamp-assets.mjs), so a changed file is fetched
+# at once. That makes it safe to let browsers keep these for a day.
+
+/*
+  X-Content-Type-Options: nosniff
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+/styles.css
+  Cache-Control: public, max-age=86400
+/feed.js
+  Cache-Control: public, max-age=86400
+/report.js
+  Cache-Control: public, max-age=86400
+/favicon.svg
+  Cache-Control: public, max-age=86400
+/favicon.ico
+  Cache-Control: public, max-age=86400
+/favicon-48.png
+  Cache-Control: public, max-age=86400
+/apple-touch-icon.png
+  Cache-Control: public, max-age=86400
+/icon-192.png
+  Cache-Control: public, max-age=86400
+/icon-512.png
+  Cache-Control: public, max-age=86400
+/icon-maskable-512.png
+  Cache-Control: public, max-age=86400
+/share.png
+  Cache-Control: public, max-age=86400
