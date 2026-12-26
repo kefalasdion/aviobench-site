@@ -650,6 +650,15 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px
 .subscribe .person-check { margin: 0; }
 .preview-note { margin-top: 1.6rem; max-width: 34rem; }
 
+/* Connecting an AI agent: commands to copy, the list of agents, and the "Allow" buttons. */
+.doc h3 { margin: 1.4rem 0 0.4rem; font-size: 1.05rem; }
+.code { margin: 0 0 1rem; padding: 0.8rem 1rem; overflow-x: auto; background: var(--display); color: var(--display-text); font-size: 0.88rem; line-height: 1.6; }
+/* The site's own typewriter letters leave gaps around dots and colons, which reads as spaces in a command. */
+code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 0.95em; }
+.doc .agents { list-style: none; padding: 0; }
+.agents li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem 1rem; padding: 0.8rem 0; border-bottom: 1px solid var(--ink); overflow-wrap: anywhere; }
+.message .allow { display: flex; flex-wrap: wrap; gap: 0.9rem; }
+
 /* ---------- Footer ---------- */
 
 .foot { border-top: 2px solid var(--ink); background: var(--paper-deep); font-size: 0.9rem; color: var(--ink-soft); }

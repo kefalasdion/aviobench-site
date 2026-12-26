@@ -80,6 +80,27 @@ any company. The pages say so.
   30 benchmarks per account, 200 results per benchmark, 20 reports a day.
 - `src/publish.ts` holds what any way of posting shares, apart from pages and forms: the
   limits on an account, and saving a post together with its first results or not at all.
+  The limits are checked again in the same step as the saving (`createBenchmark` in
+  `src/db.ts`), so two posts sent at the same moment cannot both slip under them.
+- **Posting from an AI agent.** Claude Code, Codex, Cursor and other agents can connect to
+  `https://aviobench.com/mcp` (the Model Context Protocol, over HTTP). `/connect` tells
+  developers how, lists their connected agents and disconnects them.
+  - The agent opens the developer's browser, the developer signs in with GitHub and presses
+    "Allow" (`/authorize`). No key is copied by hand. The sign-in itself is the work of
+    `@cloudflare/workers-oauth-provider`; `src/oauth-store.ts` gives it a place in the
+    database, and `src/agents.ts` keeps the list of connections. Every request checks that
+    the connection still exists and the account is not blocked, so disconnecting works at once.
+  - An agent registers itself first and picks its own name, so the "Allow" page says that the
+    name is not confirmed. The newer way, in which the site looks the agent up at its maker,
+    is off: chatgpt.com refuses such look-ups from Cloudflare Workers, which would shut out Codex.
+  - The tools are in `src/mcp.ts`: see the posting options, list and read one's own
+    benchmarks, preview, publish, add results, edit. There is none for deleting, and none for
+    moderators. `src/agent-posts.ts` turns what an agent sends into the fields of the website's
+    forms, so the same checks and limits apply.
+  - Publishing takes a preview first (kept for a day in `drafts`) and must repeat exactly what
+    the preview held. Asking twice posts once. The site cannot know whether the agent really
+    asked its developer; that is up to the agent's own settings.
+  - An agent that is not used for 30 days is disconnected.
 - "Report as spam" asks Cloudflare Turnstile to confirm that a person is sending
   the report. The check is fetched only when the report box is opened
   (`public/person-check.js`), and only the pages with a check may load Cloudflare's script and
@@ -162,7 +183,8 @@ file in `public/` changes while the preview runs, and before a deploy (`build` i
   and is kept apart from other sites' windows.
 - Every form must come from the site's own pages (same-origin check), and is read
   with a size limit.
-- Per visitor address: 20 sign-in steps a minute, 60 form posts a minute
+- Per visitor address: 20 sign-in steps a minute, 60 form posts a minute, 10 new agents a
+  minute; and 60 requests a minute from the agents of one account
   (`ratelimits` in `wrangler.jsonc`). Over that the visitor sees "Slow down a
   little". Reading is not limited.
 - Text is cleaned of invisible and direction-flipping characters before it is
@@ -170,7 +192,7 @@ file in `public/` changes while the preview runs, and before a deploy (`build` i
   http or https.
 - No passwords are stored by the site. The only private data are the email
   addresses of people who asked for email updates; they are shown nowhere. Sign-in
-  tokens are stored only as a one-way fingerprint. The two GitHub codes live in
+  tokens and the keys of connected agents are stored only as a one-way fingerprint. The two GitHub codes live in
   Cloudflare's secret store, never in this folder.
 - Mail from the domain is protected against forgery (SPF, DKIM and a DMARC rule
   that quarantines mail failing both), and the domain's address book is signed (DNSSEC).
@@ -178,7 +200,7 @@ file in `public/` changes while the preview runs, and before a deploy (`build` i
 ## Checks
 
 ```bash
-npm test          # 89 behaviour checks, including who may change what
+npm test          # the behaviour checks, including who may change what
 npm run typecheck
 ```
 
@@ -205,4 +227,4 @@ The domain must be switched on for sending once, before email updates can work:
 the ones for the normal mailbox.
 
 To run a copy of your own, change the name, the routes, the database id, the owner's
-GitHub id, the contact address, the sender address and the Turnstile site key in `wrangler.jsonc`.
+GitHub id, the contact address, the sender address, `PUBLIC_ORIGIN` and the Turnstile site key in `wrangler.jsonc`.

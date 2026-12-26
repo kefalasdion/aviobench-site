@@ -13,6 +13,7 @@ export default defineConfig(async () => {
 					bindings: {
 						TEST_MIGRATIONS: migrations,
 						DEV_LOGIN: "1",
+						PUBLIC_ORIGIN: "http://localhost",
 						ADMIN_GITHUB_IDS: "9000003",
 						GITHUB_CLIENT_ID: "test-client-id",
 						GITHUB_CLIENT_SECRET: "test-client-secret",

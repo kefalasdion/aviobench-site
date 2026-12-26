@@ -79,21 +79,32 @@ export function isAdminId(env: Env, githubId: number): boolean {
 		.includes(String(githubId));
 }
 
+type UserRow = Omit<User, "isAdmin" | "isModerator"> & { appointed: number };
+
+const USER_COLUMNS = `u.id, u.github_id, u.login, u.name, u.blocked, u.github_created_at,
+	EXISTS (SELECT 1 FROM moderators m WHERE m.user_id = u.id) AS appointed`;
+
+function toUser(env: Env, { appointed, ...user }: UserRow): User {
+	const isAdmin = isAdminId(env, user.github_id);
+	return { ...user, isAdmin, isModerator: !user.blocked && (isAdmin || appointed === 1) };
+}
+
 export async function currentUser(request: Request, env: Env, secure: boolean): Promise<User | null> {
 	const token = getCookie(request, "ab_session", secure);
 	if (!token || !/^[0-9a-f]{64}$/.test(token)) return null;
 	const row = await env.DB.prepare(
-		`SELECT u.id, u.github_id, u.login, u.name, u.blocked, u.github_created_at,
-		        EXISTS (SELECT 1 FROM moderators m WHERE m.user_id = u.id) AS appointed
-		   FROM sessions s JOIN users u ON u.id = s.user_id
+		`SELECT ${USER_COLUMNS} FROM sessions s JOIN users u ON u.id = s.user_id
 		  WHERE s.token_hash = ?1 AND s.expires_at > ?2`,
 	)
 		.bind(await sha256(token), now())
-		.first<Omit<User, "isAdmin" | "isModerator"> & { appointed: number }>();
-	if (!row) return null;
-	const { appointed, ...user } = row;
-	const isAdmin = isAdminId(env, user.github_id);
-	return { ...user, isAdmin, isModerator: !user.blocked && (isAdmin || appointed === 1) };
+		.first<UserRow>();
+	return row && toUser(env, row);
+}
+
+/** The person with this row id, as they are right now. */
+export async function findUser(env: Env, id: number): Promise<User | null> {
+	const row = await env.DB.prepare(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = ?1`).bind(id).first<UserRow>();
+	return row && toUser(env, row);
 }
 
 /** Saves (or refreshes) the person and returns their row id. */

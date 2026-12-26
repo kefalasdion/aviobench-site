@@ -3,13 +3,13 @@
 
 import type { User } from "./auth";
 import {
-	addScores,
 	countBenchmarksBy,
 	countRecentBenchmarksBy,
 	createBenchmark,
-	deleteBenchmark,
+	LimitReached,
 	MAX_BENCHMARKS_PER_USER,
 	MAX_NEW_POSTS_PER_DAY,
+	pruneCategories,
 	resolveCategory,
 } from "./db";
 import type { BenchmarkInput, ScoreInput } from "./validate";
@@ -72,7 +72,7 @@ export async function postingRefusal(env: Env, user: User): Promise<Refusal | nu
 	return null;
 }
 
-export type Published = { ok: true; slug: string; id: number } | { ok: false; reason: "no-category" | "not-saved" };
+export type Published = { ok: true; slug: string } | { ok: false; reason: "no-category" | "limit" | "not-saved" };
 
 /**
  * Saves a checked post and its first results, or nothing at all. Each result
@@ -80,20 +80,20 @@ export type Published = { ok: true; slug: string; id: number } | { ok: false; re
  */
 export async function publishBenchmark(
 	env: Env,
-	userId: number,
+	user: User,
 	input: BenchmarkInput,
 	results: ScoreInput[],
+	also?: (slug: string) => D1PreparedStatement[],
 ): Promise<Published> {
 	const categoryId = await resolveCategory(env, input);
 	if (categoryId === null) return { ok: false, reason: "no-category" };
-	const { slug, id } = await createBenchmark(env, userId, categoryId, input);
 	try {
-		await addScores(env, id, results);
+		return { ok: true, slug: await createBenchmark(env, user, categoryId, input, results, also) };
 	} catch (error) {
-		// A post is never left without results: take it back and ask the author to try again.
-		console.error(JSON.stringify({ message: "the first results of a post were not saved", slug, error: String(error) }));
-		await deleteBenchmark(env, id);
+		// A category made for this post alone goes again.
+		await pruneCategories(env).run();
+		if (error instanceof LimitReached) return { ok: false, reason: "limit" };
+		console.error(JSON.stringify({ message: "a post was not saved", error: String(error) }));
 		return { ok: false, reason: "not-saved" };
 	}
-	return { ok: true, slug, id };
 }

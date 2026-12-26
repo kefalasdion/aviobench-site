@@ -318,6 +318,15 @@ function scoreProblem(score: string): string | null {
 	return null;
 }
 
+/**
+ * The latest day a test can have been run on: today's date in the part of the
+ * world where the day starts first. Using the server's own date would refuse
+ * "today" from people east of it in the first hours of their day.
+ */
+export function today(): string {
+	return new Date(Date.now() + 14 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 /** Every result carries the day it was measured: a real date, not in the future. */
 function testDateProblem(value: string, latest: string): string | null {
 	if (!value) return "Pick the day the test was run.";

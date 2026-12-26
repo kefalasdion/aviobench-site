@@ -4,6 +4,8 @@
 // public/post-form.js, which repeats the names of extra numbers next to their boxes.
 // Every post is drawn as a picture: a dark "display" panel with the results as bars.
 
+import type { ConsentDescription } from "@cloudflare/workers-oauth-provider";
+import { agentName, type Connection, IDLE_DAYS } from "./agents";
 import { asset } from "./assets";
 import type { User } from "./auth";
 import type {
@@ -202,7 +204,7 @@ ${o.body}
 <footer class="foot">
 	<div class="wrap foot-in">
 		<p><b>${SITE_NAME}</b> is an independent project maintained by the community. It is not owned by any company or organisation.</p>
-		<p><a href="/subscribe">Get email updates</a> · <a href="/about">About and rules</a> · <a href="/about#privacy">Privacy</a> · <a href="/about#contact">Contact</a></p>
+		<p><a href="/connect">Connect your agent</a> · <a href="/subscribe">Get email updates</a> · <a href="/about">About and rules</a> · <a href="/about#privacy">Privacy</a> · <a href="/about#contact">Contact</a></p>
 	</div>
 </footer>
 </body>
@@ -1461,6 +1463,104 @@ ${v.problem ? html`<p class="notice notice-bad" role="alert">${v.problem}</p>` :
 </div>`;
 }
 
+// ---------- Agents ----------
+
+/** "Allow this agent?": shown once, after the agent has opened the developer's browser. */
+export function allowBody(user: User, agent: ConsentDescription, handle: string): Html {
+	const name = agentName(agent.clientName);
+	return html`
+<section class="doc message">
+	<p class="eyebrow">Signed in as @${user.login}</p>
+	<h1>Let ${name} post for you?</h1>
+	<p class="lead">${name} is asking to use AvioBench in your name.</p>
+	<p>The agent chose this name itself, so AvioBench cannot confirm it. ${
+		agent.redirectIsLoopback
+			? html`The access goes to a program <b>on your own computer</b>. Continue only if you have just started this
+	from your agent.`
+			: html`The access goes to <b>${agent.redirectHost}</b>. Continue only if you know that address.`
+	}</p>
+	<h2>It can</h2>
+	<ul>
+		<li>Post benchmarks as @${user.login}. They are public at once, and subscribers get an email about them.</li>
+		<li>Add results to your own posts and change their details.</li>
+		<li>See the list of your posts.</li>
+	</ul>
+	<h2>It cannot</h2>
+	<ul>
+		<li>Delete anything, or touch other developers' posts.</li>
+		<li>See or change anything on GitHub.</li>
+	</ul>
+	<p>Depending on your settings, an agent may post without asking you first. You can disconnect it at any time under
+	<a href="/connect">Connect your agent</a>.</p>
+	<form method="post" action="/authorize" class="allow">
+		<input type="hidden" name="handle" value="${handle}">
+		<input type="hidden" name="account" value="${user.id}">
+		<button class="btn" type="submit" name="decision" value="allow">Allow</button>
+		<button class="btn btn-ghost" type="submit" name="decision" value="deny">Do not allow</button>
+	</form>
+</section>`;
+}
+
+export function connectBody(o: {
+	user: User | null;
+	connections: Connection[];
+	/** The address agents connect to. */
+	address: string;
+	notice: string | null;
+	now: Date;
+}): Html {
+	return html`
+<section class="doc">
+	<p class="eyebrow">For developers</p>
+	<h1>Connect your agent</h1>
+	<p class="lead">Post your benchmark without leaving your terminal. Connect the AI agent you already use, then ask it
+	to post your results to AvioBench.</p>
+	${o.notice ? html`<p class="notice" role="status">${o.notice}</p>` : null}
+
+	<h2>1. Add AvioBench to your agent</h2>
+	<h3>Claude Code</h3>
+	<pre class="code"><code>claude mcp add --transport http aviobench ${o.address}</code></pre>
+	<p>Then type <code>/mcp</code> in Claude Code, pick aviobench and sign in.</p>
+	<h3>Codex</h3>
+	<pre class="code"><code>codex mcp add aviobench --url ${o.address}
+codex mcp login aviobench</code></pre>
+	<h3>Cursor and others</h3>
+	<p>Add this to the agent's MCP settings (in Cursor, the file <code>.cursor/mcp.json</code>):</p>
+	<pre class="code"><code>{ "mcpServers": { "aviobench": { "url": "${o.address}" } } }</code></pre>
+
+	<h2>2. Allow it</h2>
+	<p>Your browser opens. Sign in with GitHub as usual and press “Allow”. There is no key to copy.</p>
+
+	<h2>3. Ask it to post</h2>
+	<p>For example: “Post the results in results.csv to AvioBench.” The agent first shows you what it is going to post.
+	Keep your agent's “ask before using a tool” setting on for AvioBench, so that nothing is posted without your yes.</p>
+	<p>The same rules and limits apply as on the website. An agent cannot delete a post; you do that here, under
+	<a href="/mine">My benchmarks</a>.</p>
+
+	<h2 id="connected">Your connected agents</h2>
+	${
+		!o.user
+			? html`<p><a href="/signin?next=/connect">Sign in</a> to see and disconnect your agents.</p>`
+			: o.connections.length === 0
+				? html`<p>No agent is connected to your account.</p>`
+				: html`<ul class="agents">${o.connections.map(
+						(agent) => html`<li>
+		<div>
+			<b>${agent.client_name}</b>
+			<p class="hint">Allowed ${ago(agent.created_at, o.now)}, ${
+				agent.last_used_at ? html`last used ${ago(agent.last_used_at, o.now)}` : "not used yet"
+			}</p>
+		</div>
+		<form method="post" action="/connect/${agent.id}/disconnect">
+			<button class="btn btn-ghost btn-small" type="submit" aria-label="Disconnect ${agent.client_name}">Disconnect</button>
+		</form>
+	</li>`,
+					)}</ul>
+	<p class="hint">A disconnected agent is out at once. An agent not used for ${IDLE_DAYS} days is disconnected by itself.</p>`
+	}
+</section>`;
+}
+
 // ---------- About ----------
 
 export function aboutBody(contactEmail: string): Html {
@@ -1495,6 +1595,11 @@ export function aboutBody(contactEmail: string): Html {
 	link to the evidence, and you can change or delete the post at any time. Scores from 0 to 100
 	also count towards the <a href="/models">model scores</a>; times, costs and other results do not.</p>
 
+	<h2>Posting from your AI agent</h2>
+	<p>If you work with an AI agent such as Claude Code, Codex or Cursor, you can <a href="/connect">connect it</a> and
+	let it post for you. You allow it once in your browser. It can post, add results and change details in your name; it
+	cannot delete anything. The same rules and limits apply.</p>
+
 	<h2>Email updates</h2>
 	<p>Anyone can <a href="/subscribe">subscribe with an email address</a>; no account is needed. You get an email when
 	a benchmark is posted, about half an hour later so that its author can still correct it, and when a benchmark
@@ -1527,6 +1632,11 @@ export function aboutBody(contactEmail: string): Html {
 	asked and confirmed, and uses it only to send you those updates. It is not shown to anyone and not connected to a
 	GitHub account. Cloudflare delivers the emails. Every one has an unsubscribe link, which deletes your address at
 	once. An address that is never confirmed is deleted within about a week.</p>
+
+	<p>If you <a href="/connect">connect an AI agent</a>, AvioBench stores the name the agent gives, when you allowed it
+	and when it was last used, until you disconnect it or it has not been used for about ${IDLE_DAYS} days. The agent's key
+	is stored only as a fingerprint that cannot be turned back into the key. What your agent does with the texts you
+	give it is up to the company behind that agent.</p>
 
 	<h2 id="contact">Who maintains it</h2>
 	<p>AvioBench is an independent project maintained by the community of aviation developers who use it. It is not

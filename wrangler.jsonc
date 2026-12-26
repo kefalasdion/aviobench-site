@@ -30,7 +30,11 @@
 	"ratelimits": [
 		// Speed limits per visitor address, so nobody can hammer the sign-in or the forms.
 		{ "name": "SIGNIN_LIMIT", "namespace_id": "248101", "simple": { "limit": 20, "period": 60 } },
-		{ "name": "FORM_LIMIT", "namespace_id": "248102", "simple": { "limit": 60, "period": 60 } }
+		{ "name": "FORM_LIMIT", "namespace_id": "248102", "simple": { "limit": 60, "period": 60 } },
+		// Agents: new kinds of agent introducing themselves, per visitor address, and what
+		// one developer's agents may ask for together.
+		{ "name": "REGISTER_LIMIT", "namespace_id": "248103", "simple": { "limit": 10, "period": 60 } },
+		{ "name": "AGENT_LIMIT", "namespace_id": "248104", "simple": { "limit": 60, "period": 60 } }
 	],
 
 	// Sends the email updates (Cloudflare Email Sending). The local preview does not
@@ -38,6 +42,8 @@
 	"send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["updates@aviobench.com"] }],
 
 	"vars": {
+		// The site's own address. Agents are told to sign in and post there.
+		"PUBLIC_ORIGIN": "http://localhost:8799",
 		// GitHub numeric account ids that may remove any post and block accounts.
 		// An id is used, not a username, because usernames can be renamed and reused.
 		"ADMIN_GITHUB_IDS": "248001781",
@@ -83,12 +89,15 @@
 			"ratelimits": [
 				// Speed limits per visitor address, so nobody can hammer the sign-in or the forms.
 				{ "name": "SIGNIN_LIMIT", "namespace_id": "248101", "simple": { "limit": 20, "period": 60 } },
-				{ "name": "FORM_LIMIT", "namespace_id": "248102", "simple": { "limit": 60, "period": 60 } }
+				{ "name": "FORM_LIMIT", "namespace_id": "248102", "simple": { "limit": 60, "period": 60 } },
+				{ "name": "REGISTER_LIMIT", "namespace_id": "248103", "simple": { "limit": 10, "period": 60 } },
+				{ "name": "AGENT_LIMIT", "namespace_id": "248104", "simple": { "limit": 60, "period": 60 } }
 			],
 			"send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["updates@aviobench.com"] }],
 			// Every five minutes: look for new benchmarks and results, and email the subscribers.
 			"triggers": { "crons": ["*/5 * * * *"] },
 			"vars": {
+				"PUBLIC_ORIGIN": "https://aviobench.com",
 				"ADMIN_GITHUB_IDS": "248001781",
 				"CONTACT_EMAIL": "dennis@aviobench.com",
 				"EMAIL_FROM": "updates@aviobench.com",

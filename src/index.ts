@@ -1,6 +1,17 @@
 // AvioBench: a public feed of aviation AI benchmarks and their results.
 // One Worker renders every page; the data lives in one D1 database.
 
+import { AuthorizationError, type AuthRequest, authorizationErrorRedirect } from "@cloudflare/workers-oauth-provider";
+import {
+	agentRoutes,
+	agentSignIn,
+	clearAgentRecords,
+	connectAgent,
+	disconnectAgent,
+	isAgentAddress,
+	isProtected,
+	listConnections,
+} from "./agents";
 import { asset } from "./assets";
 import {
 	currentUser,
@@ -73,6 +84,7 @@ import {
 	readEmail,
 	readFirstResults,
 	readScore,
+	today,
 	type BenchmarkInput,
 	type Errors,
 	type FirstResults,
@@ -81,8 +93,10 @@ import {
 } from "./validate";
 import {
 	aboutBody,
+	allowBody,
 	benchmarkBody,
 	benchmarkFormBody,
+	connectBody,
 	emailLinkBody,
 	homeBody,
 	layout,
@@ -201,7 +215,7 @@ function redirect(location: string, cookies: string[] = []): Response {
 async function tooFast(c: Ctx): Promise<boolean> {
 	const address = c.request.headers.get("CF-Connecting-IP");
 	if (!address) return false;
-	const signingIn = c.path === "/signin" || c.path.startsWith("/auth/");
+	const signingIn = c.path === "/signin" || c.path.startsWith("/auth/") || c.path.startsWith("/authorize");
 	if (!signingIn && c.method !== "POST") return false;
 	try {
 		const limiter = signingIn ? c.env.SIGNIN_LIMIT : c.env.FORM_LIMIT;
@@ -219,15 +233,6 @@ function notFound(c: Ctx): Response {
 
 function methodNotAllowed(c: Ctx): Response {
 	return message(c, 405, "That did not work", "This page cannot be used that way.");
-}
-
-/**
- * The latest day a test can have been run on: today's date in the part of the
- * world where the day starts first. Using the server's own date would refuse
- * "today" from people east of it in the first hours of their day.
- */
-function today(): string {
-	return new Date(Date.now() + 14 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
 /**
@@ -583,8 +588,12 @@ async function createAction(c: Ctx): Promise<Response> {
 	// Nothing is saved until the author has seen the post and pressed "Post it now".
 	if (form.get("confirm") !== "1") return previewPage(c, c.user, input, results, category);
 
-	const published = await publishBenchmark(c.env, c.user.id, input, firstScores(results));
+	const published = await publishBenchmark(c.env, c.user, input, firstScores(results));
 	if (published.ok) return redirect(`/b/${published.slug}?done=posted`);
+	if (published.reason === "limit") {
+		const refusal = await postingRefusal(c.env, c.user);
+		if (refusal) return message(c, refusal.status, refusal.heading, refusal.text);
+	}
 	return published.reason === "no-category"
 		? formPage(c, "new", "/new", input, { category: NO_SUCH_CATEGORY }, "/", 422, results)
 		: message(c, 500, "Something went wrong", "Your post was not saved. Please go back and try again.");
@@ -1063,6 +1072,7 @@ async function sitemap(c: Ctx): Promise<Response> {
 		`<url><loc>${origin}/</loc></url>`,
 		`<url><loc>${origin}/models</loc></url>`,
 		`<url><loc>${origin}/about</loc></url>`,
+		`<url><loc>${origin}/connect</loc></url>`,
 		...slugs.map(
 			(s) => `<url><loc>${origin}/b/${escapeHtml(s.slug)}</loc><lastmod>${escapeHtml(s.updated_at)}</lastmod></url>`,
 		),
@@ -1071,6 +1081,118 @@ async function sitemap(c: Ctx): Promise<Response> {
 	return new Response(xml, {
 		headers: { "Content-Type": "application/xml; charset=utf-8", "Cache-Control": "public, max-age=600" },
 	});
+}
+
+// ---------- Agents ----------
+
+/** The page an agent opens in the developer's browser: "Allow this agent?" */
+async function authorizeRoutes(c: Ctx, segments: string[]): Promise<Response> {
+	const signIn = agentSignIn(c.env);
+	try {
+		if (segments.length === 1 && c.method === "POST") return await answerAgent(c);
+		if (c.method !== "GET") return methodNotAllowed(c);
+		if (segments.length === 1) {
+			const request = await signIn.parseAuthRequest(c.request);
+			if (!isProtected(request)) {
+				return redirect(authorizationErrorRedirect(request, "invalid_request", "PKCE with S256 is required"));
+			}
+			if (c.user) return await askToAllow(c, c.user, request);
+			// The agent's request is kept while the developer signs in, tied to this browser.
+			const { state, headers } = await signIn.beginUpstream(request);
+			const next = encodeURIComponent(`/authorize/resume?state=${state}`);
+			return redirect(`/signin?next=${next}`, headers.getSetCookie());
+		}
+		if (segments.length === 2 && segments[1] === "resume") {
+			if (!c.user) return redirect(`/signin?next=${encodeURIComponent(c.path + c.url.search)}`);
+			const { request, headers } = await signIn.finishUpstream(c.request);
+			return await askToAllow(c, c.user, request, headers.getSetCookie());
+		}
+		return notFound(c);
+	} catch (error) {
+		// The agent is told only when it is certain that the address to tell is really the agent's.
+		if (error instanceof AuthorizationError && error.redirectTo) return redirect(error.redirectTo);
+		if (error instanceof AuthorizationError) {
+			console.log(JSON.stringify({ message: "agent not connected", reason: error.message }));
+			return message(
+				c,
+				400,
+				"Your agent was not connected",
+				"The request was not complete, has expired or was already used. Nothing was changed. Start again from your agent.",
+				{ href: "/connect", label: "How to connect an agent" },
+			);
+		}
+		throw error;
+	}
+}
+
+async function askToAllow(c: Ctx, user: User, request: AuthRequest, cookies: string[] = []): Promise<Response> {
+	if (user.blocked) {
+		return message(c, 403, "This account cannot post", "This account has been blocked from posting on AvioBench.");
+	}
+	const signIn = agentSignIn(c.env);
+	const agent = await signIn.describeConsent(request);
+	const { handle, headers } = await signIn.beginConsent(request);
+	const response = page(c, { title: "Allow this agent?", body: allowBody(user, agent, handle), noindex: true });
+	response.headers.set("Cache-Control", "no-store");
+	for (const cookie of [...cookies, ...headers.getSetCookie()]) response.headers.append("Set-Cookie", cookie);
+	return response;
+}
+
+async function answerAgent(c: Ctx): Promise<Response> {
+	const form = await readForm(c.request);
+	if (!form) return message(c, 400, "Something went wrong", BAD_FORM);
+	const signIn = agentSignIn(c.env);
+	const handle = form.get("handle") ?? "";
+	if (form.get("decision") !== "allow") {
+		const { redirectTo, headers } = await signIn.denyConsent(c.request, handle);
+		return backToAgent(c, "Not allowed", "The agent was not connected. You can close this page.", redirectTo, headers);
+	}
+	// The page named an account. If somebody else has signed in since, it has to be asked again.
+	if (!c.user || form.get("account") !== String(c.user.id)) {
+		throw new AuthorizationError("access_denied", { description: "the signed-in account changed" });
+	}
+	if (c.user.blocked) {
+		return message(c, 403, "This account cannot post", "This account has been blocked from posting on AvioBench.");
+	}
+	const { request, headers } = await signIn.approveConsent(c.request, handle);
+	const redirectTo = await connectAgent(c.env, c.user, request);
+	return backToAgent(c, "Connected", "Your agent is connected. Go back to it to carry on.", redirectTo, headers);
+}
+
+/**
+ * Hands the answer to the agent through the browser. This is a page that moves on
+ * by itself, not a redirect: a form on this site may not lead to another address
+ * (form-action in the page rules), and an agent listens at an address of its own.
+ */
+function backToAgent(c: Ctx, heading: string, text: string, address: string, headers: Headers): Response {
+	const response = message(c, 200, heading, text, { href: address, label: "Continue to your agent" });
+	response.headers.set("Refresh", `0; url=${address}`);
+	response.headers.set("Cache-Control", "no-store");
+	for (const cookie of headers.getSetCookie()) response.headers.append("Set-Cookie", cookie);
+	return response;
+}
+
+async function connectRoutes(c: Ctx, segments: string[]): Promise<Response> {
+	if (segments.length === 1) {
+		if (c.method !== "GET") return methodNotAllowed(c);
+		return page(c, {
+			title: "Connect your agent",
+			description: "Post your aviation AI benchmark from Claude Code, Codex, Cursor or another AI agent.",
+			body: connectBody({
+				user: c.user,
+				connections: c.user ? await listConnections(c.env, c.user.id) : [],
+				address: `${c.env.PUBLIC_ORIGIN}/mcp`,
+				notice: c.user && c.url.searchParams.get("done") === "disconnected" ? "Agent disconnected." : null,
+				now: new Date(),
+			}),
+		});
+	}
+	const [, id, action] = segments;
+	if (segments.length !== 3 || action !== "disconnect" || !/^[0-9a-f]{32}$/.test(id ?? "")) return notFound(c);
+	if (c.method !== "POST") return methodNotAllowed(c);
+	if (!c.user) return redirect(`/signin?next=${encodeURIComponent("/connect")}`);
+	await disconnectAgent(c.env, c.user.id, id ?? "");
+	return redirect("/connect?done=disconnected#connected");
 }
 
 // ---------- Router ----------
@@ -1096,6 +1218,8 @@ async function route(c: Ctx): Promise<Response> {
 	if (segments.length === 0) return method === "GET" ? home(c) : methodNotAllowed(c);
 	if (first === "b") return benchmarkRoutes(c, segments);
 	if (first === "moderation") return moderationRoutes(c, segments);
+	if (first === "authorize") return authorizeRoutes(c, segments);
+	if (first === "connect") return connectRoutes(c, segments);
 
 	if (segments.length === 1) {
 		if (first === "models" && method === "GET") return models(c);
@@ -1153,7 +1277,7 @@ function withSecurityHeaders(response: Response, secure: boolean): Response {
 }
 
 export default {
-	async fetch(request, env): Promise<Response> {
+	async fetch(request, env, ctx?: ExecutionContext): Promise<Response> {
 		const url = new URL(request.url);
 		// The site lives at one secure address. The "www" form, a plain http link,
 		// or any other name it might be reached by is sent there. Only the local
@@ -1172,6 +1296,7 @@ export default {
 		const method = request.method === "HEAD" ? "GET" : request.method;
 		const base: Ctx = { request, method, env, url, path, secure, user: null, openReports: 0 };
 		try {
+			if (ctx && isAgentAddress(url.pathname)) return withSecurityHeaders(await agentRoutes(request, env, ctx), secure);
 			const user = await currentUser(request, env, secure);
 			const openReports = user?.isModerator ? await countReportedPosts(env) : 0;
 			return withSecurityHeaders(await route({ ...base, user, openReports }), secure);
@@ -1193,6 +1318,9 @@ export default {
 
 	/** Runs every five minutes on the real site ("triggers" in wrangler.jsonc). */
 	async scheduled(_controller, env): Promise<void> {
-		await sendUpdates(env, `https://${CANONICAL_HOST}`);
+		// One job failing must not stop the other.
+		const jobs = await Promise.allSettled([sendUpdates(env, `https://${CANONICAL_HOST}`), clearAgentRecords(env)]);
+		const failed = jobs.find((job) => job.status === "rejected");
+		if (failed) throw failed.reason;
 	},
 } satisfies ExportedHandler<Env>;

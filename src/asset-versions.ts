@@ -1,6 +1,6 @@
 // Written by scripts/stamp-assets.mjs. Do not edit by hand: run `npm run stamp`.
 export const ASSET_VERSIONS = {
-	"/styles.css": "0df46120f7",
+	"/styles.css": "b34cf7c2ce",
 	"/feed.js": "ffbc9596a3",
 	"/person-check.js": "f46a25415b",
 	"/post-form.js": "5144d06f3c",

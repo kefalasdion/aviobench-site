@@ -1,5 +1,6 @@
 // Everything the site reads from and writes to its database.
 
+import type { User } from "./auth";
 import type { Better, ExtraNumber, Measure } from "./measures";
 import { MEASURES } from "./measures";
 import type { BenchmarkInput, Chart, ScoreInput } from "./validate";
@@ -299,7 +300,7 @@ export async function knownSpellings(env: Env, keys: string[]): Promise<Map<stri
 }
 
 /** Removes developer-made categories that no post uses any more. */
-function pruneCategories(env: Env): D1PreparedStatement {
+export function pruneCategories(env: Env): D1PreparedStatement {
 	return env.DB.prepare(
 		"DELETE FROM categories WHERE starter = 0 AND id NOT IN (SELECT category_id FROM benchmarks)",
 	);
@@ -467,26 +468,42 @@ export function metricName(input: BenchmarkInput): string {
 	return input.metric || MEASURES[input.measure].name;
 }
 
-/** Saves a new benchmark and returns its web address part and its number. */
+/** The limits on posting were reached while the post was being saved. */
+export class LimitReached extends Error {}
+
+/**
+ * Saves a new benchmark with its first results in one step: all of it, or
+ * nothing. The limits on posting are checked in that same step, so two posts
+ * sent at the same moment cannot both slip under them. `also` can add
+ * something that has to be saved together with the post.
+ */
 export async function createBenchmark(
 	env: Env,
-	userId: number,
+	user: User,
 	categoryId: number,
 	input: BenchmarkInput,
-): Promise<{ slug: string; id: number }> {
+	results: ScoreInput[],
+	also: (slug: string) => D1PreparedStatement[] = () => [],
+): Promise<string> {
 	const base = slugify(input.name) || "benchmark";
 	// Two benchmarks can share a name; the second gets "-2", and so on.
 	for (let attempt = 1; attempt <= 30; attempt++) {
 		const slug = attempt === 1 ? base : `${base}-${attempt}`;
-		const result = await env.DB.prepare(
-			`INSERT INTO benchmarks (slug, user_id, category_id, name, summary, description, url, task_count, metric, chart,
-			                         measure, unit, better, extras, method, timing)
-			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-			 ON CONFLICT(slug) DO NOTHING`,
-		)
-			.bind(
+		const statements = [
+			env.DB.prepare(
+				// Over a limit there is no name to save, which the table refuses, and nothing is saved.
+				`INSERT INTO benchmarks (slug, user_id, category_id, name, summary, description, url, task_count, metric, chart,
+				                         measure, unit, better, extras, method, timing)
+				 SELECT ?1, ?2, ?3,
+				        CASE WHEN ?17 OR (SELECT COUNT(*) < ${MAX_BENCHMARKS_PER_USER}
+				                             AND COALESCE(SUM(created_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day')), 0)
+				                                 < ${MAX_NEW_POSTS_PER_DAY}
+				                            FROM benchmarks WHERE user_id = ?2)
+				             THEN ?4 END,
+				        ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16`,
+			).bind(
 				slug,
-				userId,
+				user.id,
 				categoryId,
 				input.name,
 				input.summary,
@@ -501,9 +518,19 @@ export async function createBenchmark(
 				JSON.stringify(namedExtras(input)),
 				input.method,
 				input.timing,
-			)
-			.run();
-		if (result.meta.changes > 0) return { slug, id: result.meta.last_row_id };
+				user.isAdmin ? 1 : 0,
+			),
+			...results.map((result) => insertScore(env, "(SELECT id FROM benchmarks WHERE slug = ?1)", slug, result)),
+			...also(slug),
+		];
+		try {
+			await env.DB.batch(statements);
+			return slug;
+		} catch (error) {
+			const reason = String(error);
+			if (reason.includes("benchmarks.name")) throw new LimitReached();
+			if (!reason.includes("benchmarks.slug")) throw error;
+		}
 	}
 	throw new Error("could not find a free address for this benchmark");
 }
@@ -561,31 +588,36 @@ function optionalNumber(typed: string): number | null {
 	return typed === "" ? null : Number(typed);
 }
 
+/**
+ * Saves one result. If its model is already on the site under another spelling
+ * ("gpt-5" for "GPT 5"), the spelling already in use is kept, so names stay
+ * consistent. `benchmark` is the SQL that finds the benchmark's id from `ref` (?1).
+ */
+function insertScore(env: Env, benchmark: string, ref: number | string, input: ScoreInput): D1PreparedStatement {
+	return env.DB.prepare(
+		`INSERT INTO scores (benchmark_id, model, model_key, score, run_date, source_url, extras, setting, runs, low, high)
+		 VALUES (${benchmark}, COALESCE((SELECT model FROM scores WHERE model_key = ?3 ORDER BY id LIMIT 1), ?2), ?3, ?4, ?5, ?6,
+		         ?7, ?8, ?9, ?10, ?11)`,
+	).bind(
+		ref,
+		input.model,
+		modelKey(input.model),
+		Number(input.score),
+		input.run_date || null,
+		input.source_url || null,
+		JSON.stringify(extraValues(input.extras)),
+		input.setting,
+		optionalNumber(input.runs),
+		optionalNumber(input.low),
+		optionalNumber(input.high),
+	);
+}
+
 /** Saves several results for one benchmark together: all of them, or none. */
 export async function addScores(env: Env, benchmarkId: number, inputs: ScoreInput[]): Promise<void> {
 	if (inputs.length === 0) return;
 	await env.DB.batch([
-		// If this model is already on the site under another spelling ("gpt-5" for
-		// "GPT 5"), the spelling already in use is kept, so names stay consistent.
-		...inputs.map((input) =>
-			env.DB.prepare(
-				`INSERT INTO scores (benchmark_id, model, model_key, score, run_date, source_url, extras, setting, runs, low, high)
-				 VALUES (?1, COALESCE((SELECT model FROM scores WHERE model_key = ?3 ORDER BY id LIMIT 1), ?2), ?3, ?4, ?5, ?6,
-				         ?7, ?8, ?9, ?10, ?11)`,
-			).bind(
-				benchmarkId,
-				input.model,
-				modelKey(input.model),
-				Number(input.score),
-				input.run_date || null,
-				input.source_url || null,
-				JSON.stringify(extraValues(input.extras)),
-				input.setting,
-				optionalNumber(input.runs),
-				optionalNumber(input.low),
-				optionalNumber(input.high),
-			),
-		),
+		...inputs.map((input) => insertScore(env, "?1", benchmarkId, input)),
 		env.DB.prepare(
 			"UPDATE benchmarks SET updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?1",
 		).bind(benchmarkId),
@@ -602,6 +634,7 @@ export async function blockUser(env: Env, userId: number): Promise<void> {
 		env.DB.prepare("UPDATE users SET blocked = 1 WHERE id = ?1").bind(userId),
 		env.DB.prepare("DELETE FROM benchmarks WHERE user_id = ?1").bind(userId),
 		env.DB.prepare("DELETE FROM sessions WHERE user_id = ?1").bind(userId),
+		env.DB.prepare("DELETE FROM connections WHERE user_id = ?1").bind(userId),
 		env.DB.prepare("DELETE FROM moderators WHERE user_id = ?1").bind(userId),
 		env.DB.prepare("DELETE FROM reports WHERE user_id = ?1").bind(userId),
 		pruneCategories(env),
