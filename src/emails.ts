@@ -4,7 +4,8 @@
 import { asset } from "./assets";
 import type { Benchmark } from "./db";
 import { html, type Html, type Part } from "./html";
-import { formatScore, regNo } from "./views";
+import { barLength, formatResult, fullBar } from "./measures";
+import { modelLabel, regNo } from "./views";
 
 export interface EmailText {
 	subject: string;
@@ -14,6 +15,7 @@ export interface EmailText {
 
 export interface Result {
 	model: string;
+	setting: string;
 	score: number;
 }
 
@@ -95,11 +97,11 @@ ${SIGNATURE_TEXT(contact)}
 }
 
 /** One result as a bar, drawn with table cells. */
-function bar(result: Result): Html {
-	const width = Math.max(1, Math.min(100, Math.round(result.score)));
+function bar(result: Result, benchmark: Benchmark, full: number): Html {
+	const width = Math.max(1, barLength(result.score, full));
 	return html`<tr>
-<td style="${FONT};font-size:14px;color:#eef2f3;padding:7px 10px 0 0;word-break:break-word">${result.model}</td>
-<td align="right" style="${FONT};font-size:14px;font-weight:bold;color:#eef2f3;padding:7px 0 0">${formatScore(result.score)}</td>
+<td style="${FONT};font-size:14px;color:#eef2f3;padding:7px 10px 0 0;word-break:break-word">${modelLabel(result)}</td>
+<td align="right" style="${FONT};font-size:14px;font-weight:bold;color:#eef2f3;padding:7px 0 0;white-space:nowrap">${formatResult(result.score, benchmark)}</td>
 </tr><tr><td colspan="2" style="padding:4px 0 3px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#2f3a40"><tr><td style="font-size:0;line-height:0">
 <table role="presentation" width="${width}%" cellpadding="0" cellspacing="0" border="0"><tr><td height="9" style="height:9px;background:#ff6a2b;font-size:0;line-height:0">&nbsp;</td></tr></table>
@@ -120,6 +122,8 @@ export function updateEmail(
 	const link = `${origin}/b/${benchmark.slug}`;
 	const author = benchmark.author_name ?? benchmark.login;
 	const shown = results.slice(0, SHOWN_RESULTS);
+	const full = fullBar(results.map((result) => result.score), benchmark);
+	const lower = benchmark.better === "lower" ? "lower is better" : "";
 	const rest = results.length - shown.length;
 	const more = rest > 0 ? `+ ${rest} more ${rest === 1 ? "result" : "results"} on the post` : "";
 	const intro = isNew
@@ -135,10 +139,10 @@ export function updateEmail(
 			benchmark.summary,
 			html`<p style="margin:0 0 18px">${intro}</p>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#11161a;margin:0 0 20px"><tr><td style="padding:18px 18px 20px">
-<p style="margin:0 0 8px;${SMALL};color:#9eabb1">${regNo(benchmark.id)} · ${benchmark.metric}</p>
+<p style="margin:0 0 8px;${SMALL};color:#9eabb1">${regNo(benchmark.id)} · ${benchmark.metric}${lower ? ` · ${lower}` : ""}</p>
 <h1 style="${FONT};margin:0 0 14px;font-size:22px;line-height:1.25;color:#eef2f3">${benchmark.name}</h1>
 <p style="margin:0;${SMALL};color:#ff6a2b">${listName}</p>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${shown.map(bar)}</table>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${shown.map((result) => bar(result, benchmark, full))}</table>
 ${more ? html`<p style="${FONT};margin:10px 0 0;font-size:13px;color:#9eabb1">${more}</p>` : null}
 </td></tr></table>
 <p style="margin:0 0 22px">${benchmark.summary}</p>
@@ -150,8 +154,8 @@ ${button(link, action)}`,
 ${benchmark.name}
 ${benchmark.summary}
 
-${listName} (${benchmark.metric}):
-${shown.map((result) => `- ${result.model}: ${formatScore(result.score)}`).join("\n")}${more ? `\n${more}` : ""}
+${listName} (${benchmark.metric}${lower ? `, ${lower}` : ""}):
+${shown.map((result) => `- ${modelLabel(result)}: ${formatResult(result.score, benchmark)}`).join("\n")}${more ? `\n${more}` : ""}
 
 ${action}: ${link}
 

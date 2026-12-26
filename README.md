@@ -2,10 +2,11 @@
 
 The code of [aviobench.com](https://aviobench.com): a public feed where aviation
 developers post their AI benchmarks and the results. One Cloudflare Worker renders
-every page; the data is in one D1 database. Two small scripts run in the visitor's
+every page; the data is in one D1 database. Three small scripts run in the visitor's
 browser: `public/feed.js` loads older posts into the feed as the reader scrolls, and
 `public/person-check.js` shows the "are you a person?" check when someone reports a
-post or signs up for email updates.
+post or signs up for email updates, and `public/post-form.js` repeats the names of the
+extra numbers beside their boxes on the posting form.
 Everything else works without scripts.
 
 AvioBench is an independent project maintained by the community. It is not owned by
@@ -46,29 +47,39 @@ any company. The pages say so.
   named in `/site.webmanifest`), and the picture shown when a link is shared
   (`public/share.png`, 1200 x 630, a screenshot of `brand/share.html`). One share
   picture serves every page; posts do not have their own.
+- Needed for a post: name, one sentence, category, one result and the test date.
+  Everything else is optional, the link to the benchmark included.
 - Nobody uploads a graph. The developer types in the results (AI model and
-  score) on the posting form, and the site draws the bars from those numbers.
+  main result) on the posting form, and the site draws the bars from those numbers.
   At least one result is needed; "Add another model" grows the form up to 20.
   The form also asks for the test date, which is saved with each of those results.
   More results, each with its own test date and an optional evidence link, can be added on the post,
   whose last result cannot be removed.
-- Every result is a number from 0 to 100, higher is better. That is what makes
-  the model scores possible.
-- A post's graph is **bars** (one score per model, the default) or **dots**: each
-  model's score set against a second number the author names, such as cost or time
-  per task. With dots every result also carries that second number (zero or more,
-  typed plainly). The plot is plain HTML placed with the `px0…px100` / `py0…py100`
-  classes at the end of `public/styles.css`, since the site allows no inline styles.
-  `scaleFor` in `src/views.ts` chooses the bottom scale: even steps from zero, or,
-  when the numbers span 20 times or more, steps of ten times. Dots carry the place
-  number shown in the list of results; the first twelve are numbered, and the feed
-  card draws up to twelve. A post switched to dots later keeps its old results in
-  the list, but only results with a second number are drawn. Model scores on
-  `/models` use the 0 to 100 score only.
+- The **main result** is a score from 0 to 100 (already picked), a time, a cost, errors,
+  or something else, with a unit. For time, cost and errors lower is better; for
+  something else the author says which. That decides the order of the results, the best
+  one and the bars, whose full length is 100 for a score and otherwise the largest
+  result. The kinds are in `src/measures.ts`. Results are zero or more; "1,200" is
+  refused, because it could mean 1200 or 1.2.
+- Up to four **extra numbers** can go with every result, each with a name and a unit.
+  They are kept by slot (1 to 4), so renaming one keeps its values and emptying its
+  name removes them. A result can also carry a setting ("high thinking"), the number
+  of runs, and the lowest and highest of them (two thin marks on the bar). The post
+  can say how the test was run and what was timed.
+- A post's graph is **bars** (the main result, the default) or **dots**: the main
+  result set against the first extra number. The plot is plain HTML placed with the
+  `px0…px100` / `py0…py100` classes at the end of `public/styles.css`, since the site
+  allows no inline styles. `scaleFor` in `src/views.ts` chooses the scale: even steps
+  from zero, or, when the numbers span 20 times or more, steps of ten times. Dots carry
+  the place number shown in the list of results; the first twelve are numbered, and the
+  feed card draws up to twelve. A result without that extra number stays in the list
+  but is not drawn. When no result has it, bars are shown.
 - To keep spam out: one account can post up to five benchmarks in 24 hours, and a
   GitHub account must be three days old before it can post (the date GitHub gives
   at sign-in is kept for this). The site's owner is not limited. Older limits stay:
   30 benchmarks per account, 200 results per benchmark, 20 reports a day.
+- `src/publish.ts` holds what any way of posting shares, apart from pages and forms: the
+  limits on an account, and saving a post together with its first results or not at all.
 - "Report as spam" asks Cloudflare Turnstile to confirm that a person is sending
   the report. The check is fetched only when the report box is opened
   (`public/person-check.js`), and only the pages with a check may load Cloudflare's script and
@@ -96,7 +107,8 @@ any company. The pages say so.
   - Cloudflare Email Sending delivers the emails, from `EMAIL_FROM`; answers go to
     `CONTACT_EMAIL`. When its daily limit is reached, the rest go out later. It is
     for notices people asked for: its rules do not allow newsletters or advertising.
-- `/models` builds a score card per AI model from all posts: best result per
+- `/models` builds a score card per AI model from the posts scored 0 to 100 (a time or a
+  cost cannot be averaged with a score): best result per
   benchmark, averaged per category, and the total is the average of the category
   scores. Model names are matched ignoring capitals, spaces and punctuation.
 - `/mine` ("My benchmarks", in the menu when signed in) lists the developer's

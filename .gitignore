@@ -5,6 +5,7 @@ node_modules/
 .DS_Store
 .preview-shots/
 .plans/
+.worktrees/
 __pycache__/
 # Written by `npm run types` (wrangler types); made again before every type check.
 worker-configuration.d.ts

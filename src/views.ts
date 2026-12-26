@@ -1,6 +1,7 @@
 // The pages. Plain server-rendered HTML. The only scripts in the browser are
-// public/feed.js, which loads older posts into the feed as the reader scrolls, and
-// public/person-check.js, which shows the "are you a person?" check on two forms.
+// public/feed.js, which loads older posts into the feed as the reader scrolls,
+// public/person-check.js, which shows the "are you a person?" check on two forms, and
+// public/post-form.js, which repeats the names of extra numbers next to their boxes.
 // Every post is drawn as a picture: a dark "display" panel with the results as bars.
 
 import { asset } from "./assets";
@@ -8,6 +9,7 @@ import type { User } from "./auth";
 import type {
 	Benchmark,
 	Category,
+	ExtraValues,
 	FeedBatch,
 	FeedData,
 	ModelCard,
@@ -19,6 +21,21 @@ import type {
 } from "./db";
 import { Html, html, type Part } from "./html";
 import {
+	barLength,
+	EXTRA_SLOTS,
+	type ExtraNumber,
+	formatResult,
+	fullBar,
+	type MainResult,
+	MEASURE_KINDS,
+	MEASURES,
+	nameWithUnit,
+	plainNumber,
+	READY_EXTRAS,
+	withUnit,
+} from "./measures";
+import {
+	EMPTY_ROW,
 	EMPTY_SCORE,
 	FIRST_RESULT_ROWS,
 	MAX_RESULT_ROWS,
@@ -26,6 +43,7 @@ import {
 	type BenchmarkInput,
 	type Errors,
 	type FirstResults,
+	type ResultRow,
 	type ScoreInput,
 } from "./validate";
 
@@ -41,9 +59,21 @@ export function formatScore(value: number): string {
 }
 
 /** Bar length. Widths come from ready-made classes because inline styles are switched off for safety. */
-function barWidth(score: number): string {
-	return `w${Math.max(0, Math.min(100, Math.round(score)))}`;
+function barWidth(score: number, full = 100): string {
+	return `w${barLength(score, full)}`;
 }
+
+/** "Model A · high thinking": the model, and what tells this result apart from its others. */
+export function modelLabel(result: { model: string; setting: string }): string {
+	return result.setting ? `${result.model} · ${result.setting}` : result.model;
+}
+
+/** The same for the small cards of the feed, where room is short: the setting only when the model is there twice. */
+function cardLabel(result: { model: string; setting: string }, shown: { model: string }[]): string {
+	return shown.filter((other) => other.model === result.model).length > 1 ? modelLabel(result) : result.model;
+}
+
+const OPTIONAL = html` <span class="opt">optional</span>`;
 
 function hueClass(hue: number): string {
 	return `hue-${((Math.trunc(hue) % 8) + 8) % 8}`;
@@ -99,7 +129,7 @@ interface LayoutOptions {
 	body: Html;
 	noindex?: boolean;
 	/** A script from public/ this page uses, by name. Most pages use none. */
-	script?: "feed" | "person-check";
+	script?: "feed" | "person-check" | "post-form";
 }
 
 export function layout(o: LayoutOptions): Html {
@@ -196,12 +226,28 @@ function byline(b: Benchmark, now: Date): Html {
 	</header>`;
 }
 
-function bar(model: string, score: number): Html {
+function bar(name: string, value: number, main: MainResult, full: number): Html {
 	return html`<span class="bar">
-		<span class="bar-name">${model}</span>
-		<span class="bar-track"><span class="bar-fill ${barWidth(score)}"></span></span>
-		<span class="bar-val">${formatScore(score)}</span>
+		<span class="bar-name">${name}</span>
+		<span class="bar-track"><span class="bar-fill ${barWidth(value, full)}"></span></span>
+		<span class="bar-val">${formatResult(value, main)}</span>
 	</span>`;
+}
+
+/** Numbers with a unit need more room beside their bars than a score does. */
+function wide(name: string, main: MainResult): string {
+	return main.measure === "score" ? name : `${name} ${name}-wide`;
+}
+
+/** The small line above a post's name. Where the shortest bar wins, it says so. */
+function kicker(b: Benchmark, number: string): string {
+	return [number, b.metric, b.better === "lower" ? "lower is better" : ""].filter(Boolean).join(" · ");
+}
+
+/** The best result in large figures. A long number is set smaller, so it does not push the name aside. */
+function bestResult(value: number, b: Benchmark): Html {
+	const text = formatResult(value, b);
+	return html`<span class="poster-best${text.length > 5 ? " poster-best-long" : ""}"><b>${text}</b><span>${b.measure === "score" ? "Best score" : "Best result"}</span></span>`;
 }
 
 // ---------- Dot graph ----------
@@ -209,7 +255,7 @@ function bar(model: string, score: number): Html {
 /** How many dots carry their place number. Results further down are drawn as small plain dots. */
 const NUMBERED_DOTS = 12;
 
-/** Where a second number sits along the bottom of a dot graph (0 to 100), and the numbers printed there. */
+/** Where a number sits along a side of a dot graph (0 to 100), and the numbers printed there. */
 export interface Scale {
 	place(value: number): number;
 	ticks: { at: number; label: string }[];
@@ -271,48 +317,64 @@ function percent(value: number): number {
 	return Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : 0;
 }
 
-function secondNumber(value: number): string {
-	return value.toLocaleString("en-GB", { maximumFractionDigits: 6 });
-}
-
-/** A result on a dot graph: its score, its second number, and its place among the post's results. */
+/** A result on a dot graph: its main result, the number along the bottom, and its place among the post's results. */
 interface Point {
-	score: number;
-	x_value: number;
+	value: number;
+	x: number;
 	rank: number;
 }
 
-/** The results that can be drawn as dots: those with a second number. `rank` counts every result, best first. */
-function pointsOf(results: { score: number; x_value: number | null }[]): Point[] {
+/** The results that can be drawn as dots: those with a number for the bottom. `rank` counts every result, best first. */
+function pointsOf(results: { score: number; extras: ExtraValues }[], bottom: ExtraNumber): Point[] {
 	const points: Point[] = [];
 	results.forEach((result, index) => {
-		if (result.x_value !== null) points.push({ score: result.score, x_value: result.x_value, rank: index + 1 });
+		const x = result.extras[bottom.slot];
+		if (x !== undefined) points.push({ value: result.score, x, rank: index + 1 });
 	});
 	return points;
 }
 
+/** What a post's dot graph is drawn from, or null when it shows bars. */
+function dotGraph(b: Benchmark, results: { score: number; extras: ExtraValues }[]): { points: Point[]; bottom: ExtraNumber } | null {
+	const bottom = b.chart === "dots" ? b.extras[0] : undefined;
+	if (!bottom) return null;
+	const points = pointsOf(results, bottom);
+	// A dot graph needs at least one result with a number for the bottom; otherwise the bars are shown.
+	return points.length > 0 ? { points, bottom } : null;
+}
+
+const SCORE_SCALE: Scale = {
+	place: (value) => value,
+	ticks: [0, 25, 50, 75, 100].map((n) => ({ at: n, label: String(n) })),
+};
+
+const SCORE: MainResult = { measure: "score", unit: "", better: "higher" };
+
 /**
- * The dot graph: each result is a dot, higher up for a better score and
- * further right for more of the second number. Dots carry the place number
- * that the list of results beside the graph shows.
+ * The dot graph: each result is a dot, higher up for a larger main result and
+ * further right for more of the number along the bottom. Dots carry the place
+ * number that the list of results beside the graph shows.
  */
-function plot(points: Point[], xLabel: string, size: "card" | "full"): Html {
-	const scale = scaleFor(points.map((point) => point.x_value));
+function plot(points: Point[], bottom: { name: string; unit: string }, main: MainResult, size: "card" | "full"): Html {
+	const across = scaleFor(points.map((point) => point.x));
+	const up = main.measure === "score" ? SCORE_SCALE : scaleFor(points.map((point) => point.value));
+	const upName = nameWithUnit(MEASURES[main.measure].name, main.unit);
+	const acrossName = nameWithUnit(bottom.name, bottom.unit);
 	// Drawn worst first, so where dots overlap the better result is on top.
 	const dots = [...points].reverse();
-	return html`<span class="plot${size === "full" ? " plot-full" : ""}" role="img" aria-label="Dot graph of ${plural(points.length, "result", "results")}: score up the side, ${xLabel} along the bottom.">
-		<span class="plot-yname" aria-hidden="true">Score ↑</span>
-		<span class="plot-y" aria-hidden="true">${[100, 75, 50, 25, 0].map((n) => html`<span class="py${n}">${n}</span>`)}</span>
+	return html`<span class="${wide("plot", main)}${size === "full" ? " plot-full" : ""}" role="img" aria-label="Dot graph of ${plural(points.length, "result", "results")}: ${upName} up the side, ${acrossName} along the bottom.">
+		<span class="plot-yname" aria-hidden="true">${upName} ↑${main.better === "lower" ? " lower is better" : null}</span>
+		<span class="plot-y" aria-hidden="true">${up.ticks.map((tick) => html`<span class="py${percent(tick.at)}">${tick.label}</span>`)}</span>
 		<span class="plot-area" aria-hidden="true">
-			${[25, 50, 75, 100].map((n) => html`<span class="plot-h py${n}"></span>`)}
-			${scale.ticks.filter((tick) => tick.at > 0).map((tick) => html`<span class="plot-v px${percent(tick.at)}"></span>`)}
+			${up.ticks.filter((tick) => tick.at > 0).map((tick) => html`<span class="plot-h py${percent(tick.at)}"></span>`)}
+			${across.ticks.filter((tick) => tick.at > 0).map((tick) => html`<span class="plot-v px${percent(tick.at)}"></span>`)}
 			${dots.map(
 				(point) =>
-					html`<span class="dot${point.rank === 1 ? " dot-best" : ""}${point.rank > NUMBERED_DOTS ? " dot-small" : ""} px${percent(scale.place(point.x_value))} py${percent(point.score)}">${point.rank <= NUMBERED_DOTS ? point.rank : null}</span>`,
+					html`<span class="dot${point.rank === 1 ? " dot-best" : ""}${point.rank > NUMBERED_DOTS ? " dot-small" : ""} px${percent(across.place(point.x))} py${percent(up.place(point.value))}">${point.rank <= NUMBERED_DOTS ? point.rank : null}</span>`,
 			)}
 		</span>
-		<span class="plot-x" aria-hidden="true">${scale.ticks.map((tick) => html`<span class="px${percent(tick.at)}">${tick.label}</span>`)}</span>
-		<span class="plot-xname" aria-hidden="true">${xLabel} →</span>
+		<span class="plot-x" aria-hidden="true">${across.ticks.map((tick) => html`<span class="px${percent(tick.at)}">${tick.label}</span>`)}</span>
+		<span class="plot-xname" aria-hidden="true">${acrossName} →</span>
 	</span>`;
 }
 
@@ -320,11 +382,10 @@ function plot(points: Point[], xLabel: string, size: "card" | "full"): Html {
 
 function postCard(post: Post, now: Date, ownerActions: Html | null, viewerId: number | null): Html {
 	const best = post.top[0];
-	const points = post.chart === "dots" ? pointsOf(post.top) : [];
-	// A dot graph needs at least one result with a second number; otherwise the bars are shown.
-	const dotted = points.length > 0;
+	const graph = dotGraph(post, post.top);
 	const shown = post.top.slice(0, 3);
 	const extra = post.score_count - shown.length;
+	const full = fullBar(post.top.map((s) => s.score), post);
 	const facts: string[] = [];
 	if (post.task_count) facts.push(plural(post.task_count, "task", "tasks"));
 	facts.push(post.score_count > 0 ? plural(post.score_count, "result", "results") : "No results yet");
@@ -333,22 +394,18 @@ function postCard(post: Post, now: Date, ownerActions: Html | null, viewerId: nu
 	<a class="poster" href="/b/${post.slug}" aria-label="${post.name}: open the post">
 		<span class="poster-top">
 			<span class="poster-title-block">
-				<span class="kicker">${regNo(post.id)} · ${post.metric}</span>
+				<span class="kicker">${kicker(post, regNo(post.id))}</span>
 				<span class="poster-title">${post.name}</span>
 			</span>
-			${
-				best
-					? html`<span class="poster-best"><b>${formatScore(best.score)}</b><span>Best score</span></span>`
-					: null
-			}
+			${best ? bestResult(best.score, post) : null}
 		</span>
 		${
-			dotted
-				? html`${plot(points, post.x_label, "card")}
-					<span class="legend">${shown.map((s, i) => html`<span><b class="dot-key${i === 0 ? " dot-best" : ""}">${i + 1}</b>${s.model}</span>`)}</span>
+			graph
+				? html`${plot(graph.points, graph.bottom, post, "card")}
+					<span class="legend">${shown.map((s, i) => html`<span><b class="dot-key${i === 0 ? " dot-best" : ""}">${i + 1}</b>${cardLabel(s, shown)}</span>`)}</span>
 					${extra > 0 ? html`<span class="poster-more">+ ${plural(extra, "more result", "more results")}</span>` : null}`
 				: shown.length > 0
-				? html`<span class="bars">${shown.map((s) => bar(s.model, s.score))}</span>
+				? html`<span class="${wide("bars", post)}">${shown.map((s) => bar(cardLabel(s, shown), s.score, post, full))}</span>
 					${extra > 0 ? html`<span class="poster-more">+ ${plural(extra, "more result", "more results")}</span>` : null}`
 				: html`<span class="bars bars-empty" aria-hidden="true">
 						<span class="bar"><span class="bar-track"></span></span>
@@ -363,7 +420,7 @@ function postCard(post: Post, now: Date, ownerActions: Html | null, viewerId: nu
 		<span class="post-facts">${facts.join(" · ")}</span>
 		<span class="post-links">
 			<a href="/b/${post.slug}">View post</a>
-			<a href="${post.url}" rel="nofollow ugc noopener" target="_blank">Open benchmark ↗</a>
+			${post.url ? html`<a href="${post.url}" rel="nofollow ugc noopener" target="_blank">Open benchmark ↗</a>` : null}
 			${viewerId !== post.user_id ? html`<a class="quiet" href="/b/${post.slug}?report=1#report">Report spam</a>` : null}
 		</span>
 	</footer>
@@ -530,8 +587,8 @@ ${hero}
 			<h2 id="rail-how">Post yours in two minutes</h2>
 			<ol class="how">
 				<li><b>Sign in with GitHub.</b> No new account or password.</li>
-				<li><b>Describe your benchmark.</b> Name, one sentence, category, link.</li>
-				<li><b>Type in the results.</b> Which AI model scored what. The site draws the graph.</li>
+				<li><b>Describe your benchmark.</b> Name, one sentence, category.</li>
+				<li><b>Type in the results.</b> A score, a time, a cost: whatever you measured. The site draws the graph.</li>
 				<li><b>Check and post.</b> You see how it will look before it goes up.</li>
 			</ol>
 			<p><a class="btn btn-small" href="/new">Post a benchmark</a></p>
@@ -547,7 +604,7 @@ export function modelsBody(models: ModelCard[]): Html {
 <section class="page-head">
 	<p class="eyebrow">Built from the posts</p>
 	<h1>Model scores</h1>
-	<p class="lead">Every result developers post here feeds into a score card for each AI model: one score per
+	<p class="lead">Every result developers post here as a score from 0 to 100 feeds into a score card for each AI model: one score per
 	category, and a total.</p>
 </section>
 ${
@@ -581,7 +638,8 @@ ${
 <section class="doc method">
 	<h2>How the scores are worked out</h2>
 	<ul>
-		<li>Every result on AvioBench is a number from 0 to 100, where higher is better.</li>
+		<li>Only benchmarks scored from 0 to 100, where higher is better, count here. Results measured in time, cost,
+		errors or anything else stay on their own posts, because they cannot be averaged with a score.</li>
 		<li>On each benchmark, a model counts with its best result.</li>
 		<li>A model's score in a category is the average over the benchmarks in that category it was tested on.</li>
 		<li>Its total is the average of its category scores.</li>
@@ -608,7 +666,7 @@ function field(
 	// A date box has no "empty" look the page can read, so its marker follows whether the date is valid.
 	const needClass = options.need === "date" ? " need-date" : options.need ? " need-text" : "";
 	return html`<div class="field${needClass}${options.error ? " field-bad" : ""}">
-	<label for="f-${name}">${label}${options.optional ? html` <span class="opt">optional</span>` : null}${options.need ? NEED : null}</label>
+	<label for="f-${name}">${label}${options.optional ? OPTIONAL : null}${options.need ? NEED : null}</label>
 	${options.hint ? html`<p class="hint" id="h-${name}">${options.hint}</p>` : null}
 	${control}
 	${options.error ? html`<p class="err" id="e-${name}">${options.error}</p>` : null}
@@ -661,16 +719,59 @@ export interface BenchmarkPageOptions {
 	preview?: { before: Html; after: Html };
 }
 
+/** The runs behind a result: how many, and the lowest and highest of them. */
+function runsText(s: Score, main: MainResult): string {
+	const count = s.runs === null ? "" : plural(s.runs, "run", "runs");
+	if (s.low === null || s.high === null) return count;
+	if (s.low === s.high) return `${count || "Runs"}, all ${formatResult(s.low, main)}`;
+	const range = `${formatResult(s.low, main)} to ${formatResult(s.high, main)}`;
+	return count ? `${count}, from ${range}` : `Runs from ${range}`;
+}
+
+/** The extra numbers of one result, in columns that line up from one result to the next. */
+function extraNumbers(s: Score, extras: ExtraNumber[]): Html | null {
+	if (extras.length === 0) return null;
+	return html`<span class="extras extras-${extras.length}">${extras.map(({ slot, name, unit }) => {
+		const value = s.extras[slot];
+		return html`<span><span>${name}</span><b>${value === undefined ? "–" : withUnit(plainNumber(value), unit)}</b></span>`;
+	})}</span>`;
+}
+
+/** The boxes for what may be said about a result besides its number: the setting and the runs behind it. */
+function runBoxes(row: ResultRow, ending: string): Html {
+	const box = (key: "setting" | "runs" | "low" | "high", label: string, placeholder: string, length: number) =>
+		html`<label class="box box-${key}"><span>${label}</span><input id="f-${key}${ending}" name="${key}${ending}" maxlength="${length}" value="${row[key]}" autocomplete="off" placeholder="${placeholder}"${key === "setting" ? null : html` inputmode="${key === "runs" ? "numeric" : "decimal"}"`}></label>`;
+	return html`<span class="boxes">
+		${box("setting", "Setting", "e.g. high thinking", 60)}${box("runs", "Number of runs", "e.g. 3", 6)}
+		${box("low", "Lowest result", " ", 19)}${box("high", "Highest result", " ", 19)}
+	</span>`;
+}
+
+/** The same boxes folded away, because most results do not need them. Open when something is in them. */
+function runDetails(row: ResultRow, ending: string, problems: (string | undefined)[] = []): Html {
+	const errors = problems.filter((problem) => problem !== undefined);
+	const open = errors.length > 0 || !!(row.setting || row.runs || row.low || row.high);
+	return html`<details class="run-details"${open ? html` open` : null}>
+		<summary>Setting and runs${OPTIONAL}</summary>
+		${runBoxes(row, ending)}
+		${errors.map((problem) => html`<p class="err">${problem}</p>`)}
+	</details>`;
+}
+
 export function benchmarkBody(b: Benchmark, scores: Score[], o: BenchmarkPageOptions): Html {
 	const best = scores[0];
 	// A post always keeps at least one result, so the last one cannot be removed.
 	const removable = o.canEdit && scores.length > 1;
 	const facts: Part[] = [];
 	if (b.task_count) facts.push(html`<li><b>${b.task_count.toLocaleString("en-GB")}</b> tasks</li>`);
-	if (b.metric !== "Score") facts.push(html`<li>Scored as <b>${b.metric}</b></li>`);
-	const points = b.chart === "dots" ? pointsOf(scores) : [];
-	const dotted = points.length > 0;
-	if (b.chart === "dots") facts.push(html`<li>Graph: score against <b>${b.x_label}</b></li>`);
+	if (b.measure !== "score") {
+		facts.push(html`<li>Measures <b>${nameWithUnit(MEASURES[b.measure].name, b.unit)}</b>, ${b.better} is better</li>`);
+	}
+	else if (b.metric !== MEASURES.score.name) facts.push(html`<li>Scored as <b>${b.metric}</b></li>`);
+	const graph = dotGraph(b, scores);
+	const bottom = b.chart === "dots" ? b.extras[0] : undefined;
+	if (bottom) facts.push(html`<li>Graph: ${MEASURES[b.measure].name.toLowerCase()} against <b>${bottom.name}</b></li>`);
+	const full = fullBar(scores.map((s) => s.high ?? s.score), b);
 	facts.push(html`<li>Posted <b>${b.created_at.slice(0, 10)}</b></li>`);
 	if (b.updated_at.slice(0, 10) !== b.created_at.slice(0, 10)) {
 		facts.push(html`<li>Updated <b>${b.updated_at.slice(0, 10)}</b></li>`);
@@ -678,27 +779,27 @@ export function benchmarkBody(b: Benchmark, scores: Score[], o: BenchmarkPageOpt
 
 	const results =
 		scores.length > 0
-			? html`<ol class="results">
+			? html`<ol class="${wide("results", b)}">
 				${scores.map(
 					(s, i) => html`<li class="result">
 						<span class="result-rank">${
-							dotted && s.x_value !== null && i < NUMBERED_DOTS
+							graph && s.extras[graph.bottom.slot] !== undefined && i < NUMBERED_DOTS
 								? html`<b class="dot-key${i === 0 ? " dot-best" : ""}">${i + 1}</b>`
 								: i + 1
 						}</span>
 						<span class="result-main">
-							<span class="result-name">${s.model}</span>
-							<span class="bar-track"><span class="bar-fill ${barWidth(s.score)}"></span></span>
+							<span class="result-name">${s.model}${s.setting ? html` <span class="result-setting">${s.setting}</span>` : null}</span>
+							<span class="bar-track"><span class="bar-fill ${barWidth(s.score, full)}"></span>${
+								s.low !== null && s.high !== null && s.high > s.low
+									? [s.low, s.high].map((end) => html`<span class="bar-end px${barLength(end, full)}"></span>`)
+									: null
+							}</span>
+							${extraNumbers(s, b.extras)}
 							${
-								s.run_date || s.source_url || removable || b.chart === "dots"
+								s.run_date || s.source_url || removable || s.runs !== null || s.low !== null || bottom
 									? html`<span class="result-meta">
-										${
-											b.chart !== "dots"
-												? null
-												: s.x_value !== null
-													? html`<span>${b.x_label}: <b>${secondNumber(s.x_value)}</b></span>`
-													: html`<span>Not on the graph: no second number</span>`
-										}
+										${s.runs !== null || s.low !== null ? html`<span>${runsText(s, b)}</span>` : null}
+										${bottom && s.extras[bottom.slot] === undefined ? html`<span>Not on the graph: no ${bottom.name}</span>` : null}
 										${s.run_date ? html`<span>Tested ${s.run_date}</span>` : null}
 										${
 											s.source_url
@@ -716,7 +817,7 @@ export function benchmarkBody(b: Benchmark, scores: Score[], o: BenchmarkPageOpt
 									: null
 							}
 						</span>
-						<span class="result-val">${formatScore(s.score)}</span>
+						<span class="result-val">${formatResult(s.score, b)}</span>
 					</li>`,
 				)}
 			</ol>`
@@ -773,23 +874,22 @@ export function benchmarkBody(b: Benchmark, scores: Score[], o: BenchmarkPageOpt
 							{ error: o.scoreErrors.model },
 						)}
 						${field(
-							"Score, 0 to 100",
+							b.measure === "score" ? "Score, 0 to 100" : nameWithUnit(MEASURES[b.measure].name, b.unit),
 							"score",
-							html`<input id="f-score" name="score" required inputmode="decimal" maxlength="8" value="${o.scoreInput.score}"
+							html`<input id="f-score" name="score" required inputmode="decimal" maxlength="19" value="${o.scoreInput.score}"
 								placeholder="e.g. 87.5"${describedBy("score", false, !!o.scoreErrors.score)}>`,
 							{ error: o.scoreErrors.score },
 						)}
-						${
-							b.chart === "dots"
-								? field(
-										b.x_label,
-										"x_value",
-										html`<input id="f-x_value" name="x_value" required inputmode="decimal" maxlength="17" value="${o.scoreInput.x_value}"
-								placeholder="e.g. 0.42"${describedBy("x_value", true, !!o.scoreErrors.x_value)}>`,
-										{ hint: "The second number on your graph. A plain number, without units.", error: o.scoreErrors.x_value },
-									)
-								: null
-						}
+						${b.extras.map(({ slot, name, unit }) => {
+							const key = `extra${slot}`;
+							return field(
+								nameWithUnit(name, unit),
+								key,
+								html`<input id="f-${key}" name="${key}" inputmode="decimal" maxlength="19" value="${o.scoreInput.extras[slot - 1]}"
+								placeholder="e.g. 0.42"${describedBy(key, false, !!o.scoreErrors[key])}>`,
+								{ error: o.scoreErrors[key], optional: true },
+							);
+						})}
 						${field(
 							"Test date",
 							"run_date",
@@ -803,7 +903,12 @@ export function benchmarkBody(b: Benchmark, scores: Score[], o: BenchmarkPageOpt
 								placeholder="https://"${describedBy("source_url", false, !!o.scoreErrors.source_url)}>`,
 							{ error: o.scoreErrors.source_url, optional: true },
 						)}
-						<p class="hint score-hint">Higher must mean better. If your benchmark uses another scale, convert it to a percentage first.</p>
+						${runDetails(o.scoreInput, "", [o.scoreErrors.setting, o.scoreErrors.runs, o.scoreErrors.low])}
+						<p class="hint score-hint">${
+							b.measure === "score"
+								? "Higher must mean better. If your benchmark uses another scale, convert it to a percentage first."
+								: `On this post, ${b.better} is better.${b.unit ? ` Type the number without “${b.unit}”.` : ""}`
+						}</p>
 						<button class="btn" type="submit">Add result</button>
 					</form>`
 			}
@@ -836,22 +941,34 @@ export function benchmarkBody(b: Benchmark, scores: Score[], o: BenchmarkPageOpt
 		<div class="poster">
 			<div class="poster-top">
 				<div class="poster-title-block">
-					<p class="kicker">${o.preview ? "New post" : regNo(b.id)} · ${b.metric}</p>
+					<p class="kicker">${kicker(b, o.preview ? "New post" : regNo(b.id))}</p>
 					${o.preview ? html`<h2 class="poster-title">${b.name}</h2>` : html`<h1 class="poster-title">${b.name}</h1>`}
 				</div>
-				${best ? html`<p class="poster-best"><b>${formatScore(best.score)}</b><span>Best score</span></p>` : null}
+				${best ? bestResult(best.score, b) : null}
 			</div>
-			${dotted ? plot(points, b.x_label, "full") : null}
+			${graph ? plot(graph.points, graph.bottom, b, "full") : null}
 			${results}
 		</div>
 		<div class="post-body">
 			<p class="lead">${b.summary}</p>
 			<ul class="facts">${facts}</ul>
+			${
+				b.method || b.timing
+					? html`<dl class="how-run">
+				${b.method ? html`<div><dt>How it was run</dt><dd>${b.method}</dd></div>` : null}
+				${b.timing ? html`<div><dt>What was timed</dt><dd>${b.timing}</dd></div>` : null}
+			</dl>`
+					: null
+			}
 			${b.description ? html`<div class="prose">${paragraphs(b.description)}</div>` : null}
-			<p class="hero-cta">
+			${
+				b.url
+					? html`<p class="hero-cta">
 				<a class="btn" href="${b.url}" rel="nofollow ugc noopener" target="_blank">Open the benchmark ↗</a>
 				<span class="host">${hostOf(b.url)}</span>
-			</p>
+			</p>`
+					: html`<p class="hint">The author gave no link to the benchmark itself.</p>`
+			}
 			<p class="hint">Results are posted by the benchmark's author and are not checked by AvioBench.</p>
 			${report}
 		</div>
@@ -871,13 +988,18 @@ function problemList(errors: Errors): { target: string; label: string }[] {
 	add("name", "f-name", "Name of the benchmark");
 	add("summary", "f-summary", "What it tests, in one sentence");
 	add("category", "g-category", "Category");
-	add("url", "f-url", "Link to the benchmark");
-	add("x_label", "f-x_label", "Graph: what the second number is");
+	add("measure", "g-measure", "Main result");
+	add("unit", "f-unit", "Unit of the main result");
+	for (let slot = 1; slot <= EXTRA_SLOTS; slot++) add(`extra${slot}`, `f-extra${slot}_name`, `Extra number ${slot}`);
+	add("chart", "g-chart", "Graph: a dot graph needs an extra number");
 	add("results", "g-results", "Results: at least one is needed");
 	for (let n = 1; n <= MAX_RESULT_ROWS; n++) add(`result_${n}`, `f-model_${n}`, `Results, row ${n}`);
 	add("test_date", "f-test_date", "Test date");
 	add("task_count", "f-task_count", "Number of tasks or questions");
-	add("metric", "f-metric", "What the score means");
+	add("metric", "f-metric", "What the main result means");
+	add("method", "f-method", "How it was run");
+	add("timing", "f-timing", "What was timed");
+	add("url", "f-url", "Link to the benchmark");
 	add("description", "f-description", "More detail");
 	return list;
 }
@@ -904,8 +1026,16 @@ export function previewBody(
 		${keep("name", input.name)}${keep("summary", input.summary)}${keep("category", input.category)}
 		${keep("new_category", input.new_category)}${keep("url", input.url)}${keep("task_count", input.task_count)}
 		${keep("metric", input.metric)}${keep("description", input.description)}${keep("rows", String(rows.length))}
-		${keep("chart", input.chart)}${keep("x_label", input.x_label)}
-		${rows.map((row, i) => [keep(`model_${i + 1}`, row.model), keep(`score_${i + 1}`, row.score), keep(`x_${i + 1}`, row.x)])}
+		${keep("measure", input.measure)}${keep("unit", input.unit)}${keep("better", input.better)}
+		${input.extras.map(({ name, unit }, i) => [keep(`extra${i + 1}_name`, name), keep(`extra${i + 1}_unit`, unit)])}
+		${keep("chart", input.chart)}${keep("method", input.method)}${keep("timing", input.timing)}
+		${rows.map((row, i) => {
+			const { extras, ...fields } = row;
+			return [
+				Object.entries(fields).map(([name, value]) => keep(`${name}_${i + 1}`, value)),
+				extras.map((value, slot) => keep(`extra${slot + 1}_${i + 1}`, value)),
+			];
+		})}
 		${keep("test_date", results.test_date)}
 		<h2>Happy with it?</h2>
 		<p class="form-actions">
@@ -936,65 +1066,109 @@ export function previewBody(
 	});
 }
 
-/** The choice between bars and dots, and, for dots, the name of the second number. */
-function graphChoice(mode: "new" | "edit", input: BenchmarkInput, errors: Errors): Html {
-	return html`<fieldset class="field${errors.x_label ? " field-bad" : ""}" id="g-chart">
-			<legend>Graph</legend>
-			<p class="hint">How AvioBench draws your results.</p>
+/** What the main result is. A score from 0 to 100 is already picked, so nobody has to choose. */
+function measureChoice(input: BenchmarkInput, errors: Errors): Html {
+	return html`<fieldset class="field${errors.measure || errors.unit ? " field-bad" : ""}" id="g-measure">
+			<legend>Main result${OPTIONAL}</legend>
+			<p class="hint">What your results are ranked by. Leave it as it is for a score where higher is better. Only scores count towards the model scores.</p>
 			<div class="choices">
-				<label class="choice">
-					<input type="radio" name="chart" value="bars" id="f-chart-bars"${input.chart === "dots" ? null : html` checked`}>
-					<span>Bars: one score for each model</span>
-				</label>
-				<label class="choice">
-					<input type="radio" name="chart" value="dots" id="f-chart-dots"${input.chart === "dots" ? html` checked` : null}>
-					<span>Dots: score against a second number</span>
-				</label>
+				${MEASURE_KINDS.map(
+					(kind) => html`<label class="choice">
+					<input type="radio" name="measure" value="${kind}" id="f-measure-${kind}"${input.measure === kind ? html` checked` : null}>
+					<span>${MEASURES[kind].choice}</span>
+				</label>`,
+				)}
 			</div>
-			<div class="only-dots need-text">
-				<label class="sub" for="f-x_label">What is the second number?${NEED}</label>
-				<p class="hint" id="h-x_label">Something you measured for every model next to its score, such as cost or time. Each model becomes a dot:
-				higher up is a better score, further right is more of this number.${
-					mode === "edit" ? " Results that have no second number stay in the list but are not drawn." : ""
-				}</p>
-				<input id="f-x_label" name="x_label" maxlength="40" value="${input.x_label}" autocomplete="off" placeholder="e.g. Cost per task ($)" aria-describedby="h-x_label"${errors.x_label ? html` aria-invalid="true"` : null}>
-				${errors.x_label ? html`<p class="err">${errors.x_label}</p>` : null}
+			${errors.measure ? html`<p class="err">${errors.measure}</p>` : null}
+			<div class="only-other">
+				<p class="sub" id="l-better">Which is better?</p>
+				<div class="choices" role="group" aria-labelledby="l-better">
+					<label class="choice"><input type="radio" name="better" value="higher"${input.better === "higher" ? html` checked` : null}><span>Higher</span></label>
+					<label class="choice"><input type="radio" name="better" value="lower"${input.better === "lower" ? html` checked` : null}><span>Lower</span></label>
+				</div>
+			</div>
+			<div class="only-measured">
+				<label class="sub" for="f-unit">Unit${OPTIONAL}</label>
+				<p class="hint" id="h-unit">Left empty, a time is in seconds (s) and a cost in dollars ($). For time, cost and errors the lowest result comes first.</p>
+				<input id="f-unit" name="unit" class="short" maxlength="12" value="${input.unit}" list="known-units" autocomplete="off" placeholder="e.g. min" aria-describedby="h-unit"${errors.unit ? html` aria-invalid="true"` : null}>
+				${errors.unit ? html`<p class="err">${errors.unit}</p>` : null}
 			</div>
 		</fieldset>`;
 }
 
+/** Up to four more numbers for every model. Each next line appears once the one before it has a name. */
+function extrasEntry(mode: "new" | "edit", input: BenchmarkInput, errors: Errors): Html {
+	const slots = input.extras.map((extra, i) => ({ ...extra, slot: i + 1, error: errors[`extra${i + 1}`] }));
+	return html`<fieldset class="field${slots.some((extra) => extra.error) ? " field-bad" : ""}" id="g-extras">
+			<legend>Extra numbers${OPTIONAL}</legend>
+			<p class="hint">Up to four more things you measured for each model, such as time or cost. Pick a name from the list or type your own.${
+				mode === "edit" ? " Emptying a name removes its numbers from your results." : ""
+			}</p>
+			${slots.map(
+				({ slot, name, unit, error }) => html`<div class="extra-line extra-line-${slot}">
+				<label class="sr" for="f-extra${slot}_name">Name of extra number ${slot}</label>
+				<input id="f-extra${slot}_name" name="extra${slot}_name" class="extra-name" data-extra-name="${slot}" maxlength="40" value="${name}" list="known-extras" autocomplete="off" placeholder="${slot === 1 ? "e.g. Time per task" : `Extra number ${slot}`}">
+				<label class="sr" for="f-extra${slot}_unit">Unit of extra number ${slot}</label>
+				<input id="f-extra${slot}_unit" name="extra${slot}_unit" maxlength="12" value="${unit}" list="known-units" autocomplete="off" placeholder="Unit">
+				${error ? html`<p class="err">${error}</p>` : null}
+			</div>`,
+			)}
+			<datalist id="known-extras">${READY_EXTRAS.map(({ name }) => html`<option value="${name}"></option>`)}</datalist>
+			<datalist id="known-units">${["s", "min", "h", "$", "€", "%"].map((unit) => html`<option value="${unit}"></option>`)}</datalist>
+		</fieldset>`;
+}
+
+/** The choice between bars and dots. */
+function graphChoice(input: BenchmarkInput, errors: Errors): Html {
+	return html`<fieldset class="field${errors.chart ? " field-bad" : ""}" id="g-chart">
+			<legend>Graph${OPTIONAL}</legend>
+			<p class="hint">How AvioBench draws your results. With dots, the first extra number goes along the bottom.</p>
+			<div class="choices">
+				<label class="choice">
+					<input type="radio" name="chart" value="bars" id="f-chart-bars"${input.chart === "dots" ? null : html` checked`}>
+					<span>Bars: the main result of each model</span>
+				</label>
+				<label class="choice">
+					<input type="radio" name="chart" value="dots" id="f-chart-dots"${input.chart === "dots" ? html` checked` : null}>
+					<span>Dots: the main result against an extra number</span>
+				</label>
+			</div>
+			${errors.chart ? html`<p class="err">${errors.chart}</p>` : null}
+		</fieldset>`;
+}
+
 const DEMO_POINTS: Point[] = [
-	{ score: 88, x_value: 0.9, rank: 1 },
-	{ score: 81, x_value: 0.35, rank: 2 },
-	{ score: 74, x_value: 0.12, rank: 3 },
+	{ value: 88, x: 0.9, rank: 1 },
+	{ value: 81, x: 0.35, rank: 2 },
+	{ value: 74, x: 0.12, rank: 3 },
 ];
+const DEMO_TIME: MainResult = { measure: "time", unit: "s", better: "lower" };
 
 /** The result rows on the posting form, next to an example of the graph they become. */
-function resultsEntry(results: FirstResults, errors: Errors, modelNames: string[], focusRow: number): Html {
+function resultsEntry(input: BenchmarkInput, results: FirstResults, errors: Errors, modelNames: string[], focusRow: number): Html {
 	const count = Math.min(Math.max(results.rows.length, FIRST_RESULT_ROWS), MAX_RESULT_ROWS);
-	const rows = Array.from({ length: count }, (_, i) => ({
-		n: i + 1,
-		row: results.rows[i] ?? { model: "", score: "", x: "" },
-	}));
+	const rows = Array.from({ length: count }, (_, i) => ({ n: i + 1, row: results.rows[i] ?? EMPTY_ROW }));
 	const anyProblem = Object.keys(errors).some((key) => key.startsWith("result"));
 	return html`<fieldset class="field need-rows${anyProblem ? " field-bad" : ""}" id="g-results">
 			<legend>Results${NEED}</legend>
-			<p class="hint">Type in which AI model scored what, from 0 to 100, where higher is better. At least one is
-			needed. AvioBench draws the graph of your post from these numbers.</p>
+			<p class="hint">Type in each AI model and its result: a plain number, without the unit. A score goes from 0 to 100. At least one
+			is needed. AvioBench draws the graph of your post from these numbers.</p>
 			<input type="hidden" name="rows" value="${count}">
 			<div class="entry">
 				<div class="entry-rows">
-					<p class="entry-head" aria-hidden="true"><span>AI model</span><span>Score</span><span class="only-dots">Second number</span></p>
+					<p class="entry-head" aria-hidden="true"><span>AI model</span><span>Result</span></p>
 					${rows.map(({ n, row }) => {
 						// "At least one result" is shown on the first row.
 						const error = errors[`result_${n}`] ?? (n === 1 ? errors.results : undefined);
-						return html`<div class="entry-row${error ? " field-bad" : ""}">
+						return html`<div class="entry-row${error ? " field-bad" : ""}" role="group" aria-label="Result ${n}">
 						<label class="sr" for="f-model_${n}">AI model, result ${n}</label>
 						<input id="f-model_${n}" name="model_${n}" maxlength="80" value="${row.model}" list="known-models" autocomplete="off" placeholder="${n === 1 ? "Full name and version" : " "}" class="m"${n === focusRow ? html` autofocus` : null}>
-						<label class="sr" for="f-score_${n}">Score from 0 to 100, result ${n}</label>
-						<input id="f-score_${n}" name="score_${n}" inputmode="decimal" maxlength="9" value="${row.score}" placeholder="${n === 1 ? "87.5" : " "}" class="s">
-						<label class="sr only-dots" for="f-x_${n}">Second number, result ${n}</label>
-						<input id="f-x_${n}" name="x_${n}" inputmode="decimal" maxlength="17" value="${row.x}" placeholder="${n === 1 ? "0.42" : " "}" class="x only-dots">
+						<label class="sr" for="f-score_${n}">Main result, result ${n}</label>
+						<input id="f-score_${n}" name="score_${n}" inputmode="decimal" maxlength="19" value="${row.score}" placeholder="${n === 1 ? "87.5" : " "}" class="s">
+						<span class="boxes boxes-extra">${input.extras.map(
+							({ name }, i) => html`<label class="box extra-box-${i + 1}"><span data-extra-label="${i + 1}">${name || `Extra number ${i + 1}`}</span><input id="f-extra${i + 1}_${n}" name="extra${i + 1}_${n}" inputmode="decimal" maxlength="19" value="${row.extras[i]}" placeholder=" "></label>`,
+						)}</span>
+						${runDetails(row, `_${n}`)}
 						${error ? html`<p class="err">${error}</p>` : null}
 					</div>`;
 					})}
@@ -1007,12 +1181,26 @@ function resultsEntry(results: FirstResults, errors: Errors, modelNames: string[
 				</div>
 				<div class="entry-demo hue-0" aria-hidden="true">
 					<span class="kicker">Example of the graph</span>
-					<span class="bars only-bars">${bar("Model A", 88)}${bar("Model B", 81)}${bar("Model C", 74)}</span>
-					<span class="only-dots">${plot(DEMO_POINTS, "Cost per task ($)", "card")}</span>
+					<span class="only-bars only-score"><span class="bars">${bar("Model A", 88, SCORE, 100)}${bar("Model B", 81, SCORE, 100)}${bar("Model C", 74, SCORE, 100)}</span></span>
+					<span class="only-bars only-measured"><span class="bars">${bar("Model A", 12, DEMO_TIME, 31)}${bar("Model B", 19, DEMO_TIME, 31)}${bar("Model C", 31, DEMO_TIME, 31)}</span></span>
+					<span class="only-dots">${plot(DEMO_POINTS, { name: "Cost per task", unit: "$" }, SCORE, "card")}</span>
 				</div>
 			</div>
 		</fieldset>`;
 }
+
+const METHODS = [
+	"Everything in the prompt",
+	"Database with word search",
+	"Database with embeddings",
+	"Agent with tools",
+];
+const TIMINGS = [
+	"One task, one at a time",
+	"One task, several at once",
+	"The whole run, one at a time",
+	"The whole run, several at once",
+];
 
 export function benchmarkFormBody(
 	mode: "new" | "edit",
@@ -1080,18 +1268,10 @@ export function benchmarkFormBody(
 			<input id="f-new_category" name="new_category" maxlength="30" value="${input.new_category}" autocomplete="off" placeholder="e.g. Ground handling">
 			${errors.category ? html`<p class="err">${errors.category}</p>` : null}
 		</fieldset>
-		${field(
-			"Link to the benchmark",
-			"url",
-			html`<input id="f-url" name="url" type="url" required maxlength="300" value="${input.url}" placeholder="https://"${describedBy("url", true, !!errors.url)}>`,
-			{
-				hint: "Where people can get it or read about it: a GitHub repository, a paper, a web page.",
-				error: errors.url,
-				need: true,
-			},
-		)}
-		${graphChoice(mode, input, errors)}
-		${mode === "new" ? resultsEntry(results, errors, modelNames, focusRow) : null}
+		${measureChoice(input, errors)}
+		${extrasEntry(mode, input, errors)}
+		${graphChoice(input, errors)}
+		${mode === "new" ? resultsEntry(input, results, errors, modelNames, focusRow) : null}
 		${
 			mode === "new"
 				? field(
@@ -1114,12 +1294,38 @@ export function benchmarkFormBody(
 				{ hint: "In one full run of the benchmark.", error: errors.task_count, optional: true },
 			)}
 			${field(
-				"What does the score mean?",
+				"What does the main result mean?",
 				"metric",
 				html`<input id="f-metric" name="metric" maxlength="40" value="${input.metric}" placeholder="e.g. % correct"${describedBy("metric", true, !!errors.metric)}>`,
-				{ hint: "Scores are always 0 to 100.", error: errors.metric, optional: true },
+				{ hint: "Shown above the name of your post.", error: errors.metric, optional: true },
 			)}
 		</div>
+		<div class="pair">
+			${field(
+				"How was it run?",
+				"method",
+				html`<input id="f-method" name="method" maxlength="120" value="${input.method}" list="known-methods" autocomplete="off" placeholder="e.g. Everything in the prompt"${describedBy("method", true, !!errors.method)}>
+				<datalist id="known-methods">${METHODS.map((method) => html`<option value="${method}"></option>`)}</datalist>`,
+				{ hint: "What the models were given, and how.", error: errors.method, optional: true },
+			)}
+			${field(
+				"What was timed?",
+				"timing",
+				html`<input id="f-timing" name="timing" maxlength="120" value="${input.timing}" list="known-timings" autocomplete="off" placeholder="e.g. One task, one at a time"${describedBy("timing", true, !!errors.timing)}>
+				<datalist id="known-timings">${TIMINGS.map((timing) => html`<option value="${timing}"></option>`)}</datalist>`,
+				{ hint: "If you give a time: one task or the whole run, and one at a time or several at once.", error: errors.timing, optional: true },
+			)}
+		</div>
+		${field(
+			"Link to the benchmark",
+			"url",
+			html`<input id="f-url" name="url" type="url" maxlength="300" value="${input.url}" placeholder="https://"${describedBy("url", true, !!errors.url)}>`,
+			{
+				hint: "Where people can get it or read about it: a GitHub repository, a paper, a web page.",
+				error: errors.url,
+				optional: true,
+			},
+		)}
 		${field(
 			"More detail",
 			"description",
@@ -1137,8 +1343,7 @@ export function benchmarkFormBody(
 				<a class="todo-name" href="#f-name">Name</a>
 				<a class="todo-summary" href="#f-summary">One sentence</a>
 				<a class="todo-category" href="#g-category">Category</a>
-				<a class="todo-url" href="#f-url">Link</a>
-				<a class="todo-xlabel" href="#f-x_label">Name of the second number</a>
+				<a class="todo-extra" href="#f-extra1_name">An extra number for the dots</a>
 				<a class="todo-results" href="#g-results">One result</a>
 				<a class="todo-date" href="#f-test_date">Test date</a>
 			</p>
@@ -1275,18 +1480,20 @@ export function aboutBody(contactEmail: string): Html {
 	<h2>How to post</h2>
 	<ol>
 		<li>Sign in with your GitHub account. Nothing is posted to GitHub and no private information is requested.</li>
-		<li>Fill in the short form: name, one sentence on what it tests, a category and the link to the benchmark.
-		Pick a category others already use, or create your own.</li>
-		<li>Type in your results on the same form: which AI model scored what, from 0 to 100. At least one is needed,
+		<li>Fill in the short form: name, one sentence on what it tests and a category. Pick a category others already
+		use, or create your own. A link to the benchmark is welcome but not needed.</li>
+		<li>Say what you measured, if it is not a score from 0 to 100: a time, a cost, errors or something else.
+		You can also name up to four extra numbers for each model, such as the cost of a task.</li>
+		<li>Type in your results on the same form: each AI model and what it got. At least one is needed,
 		and you can add as many models as you tested. AvioBench draws the graph of your post from those numbers.
 		Nothing is uploaded.</li>
-		<li>Choose the graph. <b>Bars</b> show one score for each model. <b>Dots</b> set each model's score against
-		a second number you measured, such as cost or time for each task.</li>
+		<li>Choose the graph. <b>Bars</b> show the main result of each model. <b>Dots</b> set it against the first
+		extra number, such as cost or time for each task.</li>
 	</ol>
 	<p>Before anything is posted you see how your post will look, and you confirm it. It then appears in the feed
 	at once. On your post you can add more results, with the date of the run and a
-	link to the evidence, and you can change or delete the post at any time. Your results
-	also count towards the <a href="/models">model scores</a>.</p>
+	link to the evidence, and you can change or delete the post at any time. Scores from 0 to 100
+	also count towards the <a href="/models">model scores</a>; times, costs and other results do not.</p>
 
 	<h2>Email updates</h2>
 	<p>Anyone can <a href="/subscribe">subscribe with an email address</a>; no account is needed. You get an email when
@@ -1296,7 +1503,7 @@ export function aboutBody(contactEmail: string): Html {
 	<h2>Rules</h2>
 	<ul>
 		<li>The benchmark must be about aviation.</li>
-		<li>The link must lead to the benchmark itself or to a clear description of it.</li>
+		<li>If you give a link, it must lead to the benchmark itself or to a clear description of it.</li>
 		<li>Post only results you ran yourself or can point to. Say honestly what was measured.</li>
 		<li>No advertising, no spam, nothing unlawful.</li>
 	</ul>

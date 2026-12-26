@@ -1,6 +1,8 @@
 // Checks what people type into the two forms. Returns cleaned values plus
 // one plain-language message per field that needs fixing.
 
+import { EXTRA_SLOTS, isMeasure, MEASURES, READY_EXTRAS, type Better, type ExtraNumber, type Measure } from "./measures";
+
 export type Errors = Record<string, string>;
 
 export interface BenchmarkInput {
@@ -14,21 +16,52 @@ export interface BenchmarkInput {
 	task_count: string;
 	metric: string;
 	description: string;
-	/** How the post's graph is drawn: "bars", or "dots" (score against a second number). */
+	/** What the main result is: a score from 0 to 100, a time, a cost, errors, or something else. */
+	measure: Measure;
+	/** The unit of the main result. Always empty for a score. */
+	unit: string;
+	better: Better;
+	/** The extra numbers, one entry for each slot. An empty name means the slot is not used. */
+	extras: { name: string; unit: string }[];
+	/** How the post's graph is drawn: "bars", or "dots" (the main result against the first extra number). */
 	chart: Chart;
-	/** For a dot graph: what the second number is, e.g. "Cost per task ($)". */
-	x_label: string;
+	/** How the test was run, e.g. "Everything in the prompt". */
+	method: string;
+	/** What was timed, e.g. "One task, one at a time". */
+	timing: string;
 }
 
 export type Chart = "bars" | "dots";
 
-export interface ScoreInput {
+/** A result as typed: one AI model and its main result. Everything after `score` may be empty. */
+export interface ResultRow {
 	model: string;
 	score: string;
-	/** The second number, on a post drawn as dots. Empty otherwise. */
-	x_value: string;
+	/** The extra numbers, one entry for each slot. */
+	extras: string[];
+	/** What tells two results of the same model apart, e.g. "high thinking". */
+	setting: string;
+	/** How many times the test was run, and the lowest and highest result of those runs. */
+	runs: string;
+	low: string;
+	high: string;
+}
+
+/** A result ready to be saved: with the day it was measured and, if there is one, a link to the evidence. */
+export interface ScoreInput extends ResultRow {
 	run_date: string;
 	source_url: string;
+}
+
+export function emptyExtras(): { name: string; unit: string }[] {
+	return Array.from({ length: EXTRA_SLOTS }, () => ({ name: "", unit: "" }));
+}
+
+/** The extra numbers a post has, spread over the slots of the form. */
+export function extraSlots(extras: ExtraNumber[]): { name: string; unit: string }[] {
+	const slots = emptyExtras();
+	for (const { slot, name, unit } of extras) slots[slot - 1] = { name, unit };
+	return slots;
 }
 
 export const EMPTY_BENCHMARK: BenchmarkInput = {
@@ -40,17 +73,30 @@ export const EMPTY_BENCHMARK: BenchmarkInput = {
 	task_count: "",
 	metric: "",
 	description: "",
+	measure: "score",
+	unit: "",
+	better: "higher",
+	extras: emptyExtras(),
 	chart: "bars",
-	x_label: "",
+	method: "",
+	timing: "",
 };
 
-export const EMPTY_SCORE: ScoreInput = { model: "", score: "", x_value: "", run_date: "", source_url: "" };
+export const EMPTY_ROW: ResultRow = {
+	model: "",
+	score: "",
+	extras: Array.from({ length: EXTRA_SLOTS }, () => ""),
+	setting: "",
+	runs: "",
+	low: "",
+	high: "",
+};
 
-/** A result typed on the posting form: one AI model, its score and, for a dot graph, its second number. */
-export interface ResultRow {
-	model: string;
-	score: string;
-	x: string;
+export const EMPTY_SCORE: ScoreInput = { ...EMPTY_ROW, run_date: "", source_url: "" };
+
+/** The extra numbers in use, each with its slot. */
+export function namedExtras(input: BenchmarkInput): ExtraNumber[] {
+	return input.extras.flatMap(({ name, unit }, index) => (name ? [{ slot: index + 1, name, unit }] : []));
 }
 
 /** What the posting form says about results: the rows, and the day they were measured. */
@@ -60,6 +106,13 @@ export interface FirstResults {
 }
 
 export const NO_RESULTS: FirstResults = { rows: [], test_date: "" };
+
+/** The filled-in rows of the posting form as results to save, all measured on the form's test date. */
+export function firstScores(results: FirstResults): ScoreInput[] {
+	return results.rows
+		.filter((row) => row.model)
+		.map((row) => ({ ...row, run_date: results.test_date, source_url: "" }));
+}
 
 /** How many result rows the posting form starts with, and how far "Add another model" can grow it. */
 export const FIRST_RESULT_ROWS = 3;
@@ -100,7 +153,6 @@ function block(form: URLSearchParams, key: string): string {
 		.trim();
 }
 
-/** Accepts only ordinary web links. Returns the tidied link, or null. */
 /** A plain email address in small letters, or null. Names, lists and comments around it are refused. */
 export function readEmail(value: string): string | null {
 	const email = value.trim().toLowerCase();
@@ -108,6 +160,7 @@ export function readEmail(value: string): string | null {
 	return email.length <= 254 && plain.test(email) ? email : null;
 }
 
+/** Accepts only ordinary web links. Returns the tidied link, or null. */
 export function cleanUrl(value: string): string | null {
 	if (value.length > 300) return null;
 	let parsed: URL;
@@ -146,7 +199,25 @@ export function modelKey(model: string): string {
 		.replace(/[^a-z0-9]+/g, "");
 }
 
+/** The words a post uses when the author gives none are not the author's own, so they are not kept as such. */
+function ownWords(metric: string): string {
+	return Object.values(MEASURES).some((kind) => kind.name === metric) ? "" : metric;
+}
+
+/** One extra number as typed. A ready-made one gets its usual unit when none is given. */
+function readExtra(form: URLSearchParams, slot: number): { name: string; unit: string } {
+	const name = line(form, `extra${slot}_name`);
+	const unit = line(form, `extra${slot}_unit`);
+	if (!name) return { name: "", unit: "" };
+	const ready = READY_EXTRAS.find((extra) => extra.name.toLowerCase() === name.toLowerCase());
+	return { name, unit: unit || ready?.unit || "" };
+}
+
 export function readBenchmark(form: URLSearchParams): { input: BenchmarkInput; errors: Errors } {
+	const picked = form.get("measure");
+	const measure = isMeasure(picked) ? picked : "score";
+	const kind = MEASURES[measure];
+	const better = form.get("better");
 	const input: BenchmarkInput = {
 		name: line(form, "name"),
 		summary: line(form, "summary"),
@@ -154,10 +225,16 @@ export function readBenchmark(form: URLSearchParams): { input: BenchmarkInput; e
 		new_category: line(form, "new_category"),
 		url: line(form, "url"),
 		task_count: line(form, "task_count"),
-		metric: line(form, "metric"),
+		metric: ownWords(line(form, "metric")),
 		description: block(form, "description"),
+		measure,
+		unit: measure === "score" ? "" : line(form, "unit") || kind.unit,
+		// Less time, less cost and fewer errors are always better. Only "something else" needs to be told.
+		better: measure === "other" && (better === "higher" || better === "lower") ? better : kind.better,
+		extras: Array.from({ length: EXTRA_SLOTS }, (_, index) => readExtra(form, index + 1)),
 		chart: form.get("chart") === "dots" ? "dots" : "bars",
-		x_label: line(form, "x_label"),
+		method: line(form, "method"),
+		timing: line(form, "timing"),
 	};
 	const errors: Errors = {};
 
@@ -177,8 +254,7 @@ export function readBenchmark(form: URLSearchParams): { input: BenchmarkInput; e
 		errors.category = "Pick a category, or create your own.";
 	}
 
-	if (!input.url) errors.url = "Add the link where people can find the benchmark.";
-	else {
+	if (input.url) {
 		const url = cleanUrl(input.url);
 		if (url) input.url = url;
 		else errors.url = "That link does not look right. It should start with https://";
@@ -195,13 +271,16 @@ export function readBenchmark(form: URLSearchParams): { input: BenchmarkInput; e
 
 	if (input.description.length > 4000) errors.description = "Keep the description under 4,000 characters.";
 
-	if (input.chart === "dots") {
-		if (input.x_label.length < 2) errors.x_label = "Say what the second number is, for example “Cost per task ($)”.";
-		else if (input.x_label.length > 40) errors.x_label = "Keep this under 40 characters.";
-	} else {
-		// Bars have no second number, so nothing typed for it is kept.
-		input.x_label = "";
+	if (input.unit.length > 12) errors.unit = "Keep the unit under 12 characters, for example “s” or “$”.";
+	input.extras.forEach(({ name, unit }, index) => {
+		if (name.length > 40) errors[`extra${index + 1}`] = "Keep the name under 40 characters.";
+		else if (unit.length > 12) errors[`extra${index + 1}`] = "Keep the unit under 12 characters.";
+	});
+	if (input.chart === "dots" && namedExtras(input).length === 0) {
+		errors.chart = "A dot graph needs an extra number to go along the bottom. Name one above, or pick bars.";
 	}
+	if (input.method.length > 120) errors.method = "Keep this under 120 characters. More fits in the description.";
+	if (input.timing.length > 120) errors.timing = "Keep this under 120 characters. More fits in the description.";
 
 	return { input, errors };
 }
@@ -218,18 +297,17 @@ function modelProblem(model: string): string | null {
 	return null;
 }
 
-/** "0,42" is read as 0.42. */
+/**
+ * "0,42" is read as 0.42. "1,200" is left as it is, and so refused: it could
+ * mean 1200 or 1.2, and guessing wrong would post a false result.
+ */
 function tidyNumber(raw: string): string {
-	return raw.replace(",", ".");
+	return /^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/.test(raw) ? raw : raw.replace(",", ".");
 }
 
-/** The second number of a dot graph: zero or more, written plainly. */
-function secondNumberProblem(value: string): string | null {
-	if (!value) return "Add the second number for this model.";
-	if (!/^\d{1,9}(\.\d{1,6})?$/.test(value) || !Number.isFinite(Number(value))) {
-		return "Enter the second number plainly, without units, for example 0.42";
-	}
-	return null;
+/** A number other than a score: zero or more, written plainly. */
+function isPlainNumber(value: string): boolean {
+	return /^\d{1,12}(\.\d{1,6})?$/.test(value) && Number.isFinite(Number(value));
 }
 
 function scoreProblem(score: string): string | null {
@@ -253,6 +331,57 @@ function testDateProblem(value: string, latest: string): string | null {
 	return null;
 }
 
+/** What the results of a post are checked against. */
+export type ResultRules = Pick<BenchmarkInput, "measure" | "extras">;
+
+/** Reads one result. On the posting form every row has its own number at the end of the field names. */
+function readRow(form: URLSearchParams, rules: ResultRules, ending = ""): ResultRow {
+	const read = (key: string) => line(form, key + ending);
+	const tidy = rules.measure === "score" ? tidyScore : tidyNumber;
+	return {
+		model: read("model"),
+		score: tidy(read("score")),
+		// A number for a slot that has no name belongs to nothing, so it is dropped.
+		extras: rules.extras.map(({ name }, index) => (name ? tidyNumber(read(`extra${index + 1}`)) : "")),
+		setting: read("setting"),
+		runs: read("runs"),
+		low: tidy(read("low")),
+		high: tidy(read("high")),
+	};
+}
+
+/** What needs fixing in a result, by field. Only the model and its main result are needed. */
+function rowProblems(row: ResultRow, rules: ResultRules): Errors {
+	const errors: Errors = {};
+	const add = (key: string, problem: string | null) => {
+		if (problem) errors[key] = problem;
+	};
+	const main = (value: string) =>
+		rules.measure === "score"
+			? scoreProblem(value)
+			: isPlainNumber(value)
+				? null
+				: "Enter the result as a plain number, zero or more, without the unit and without commas, for example 1200 or 12.5";
+	add("model", modelProblem(row.model));
+	add("score", main(row.score));
+	rules.extras.forEach(({ name }, index) => {
+		const value = row.extras[index];
+		if (value && !isPlainNumber(value)) {
+			errors[`extra${index + 1}`] = `Enter “${name}” as a plain number, without the unit and without commas, for example 0.42`;
+		}
+	});
+	if (row.setting.length > 60) errors.setting = "Keep the setting under 60 characters.";
+	if (row.runs && !/^[1-9]\d{0,5}$/.test(row.runs)) errors.runs = "Enter the number of runs as a whole number, for example 3";
+	if (row.low || row.high) {
+		if (!row.low || !row.high) errors.low = "Give both the lowest and the highest result, or neither.";
+		else if (main(row.low) || main(row.high)) errors.low = "Enter the lowest and the highest result as plain numbers, like the result itself.";
+		else if (!errors.score && !(Number(row.low) <= Number(row.score) && Number(row.score) <= Number(row.high))) {
+			errors.low = "The result should lie between the lowest and the highest.";
+		}
+	}
+	return errors;
+}
+
 /**
  * Reads the results part of the posting form: the rows and their test date.
  * A row left completely empty is skipped, but at least one row must be filled
@@ -261,7 +390,7 @@ function testDateProblem(value: string, latest: string): string | null {
 export function readFirstResults(
 	form: URLSearchParams,
 	latest: string,
-	chart: Chart,
+	benchmark: ResultRules & { chart: Chart },
 ): { results: FirstResults; errors: Errors } {
 	const asked = Number.parseInt(form.get("rows") ?? "", 10);
 	const count = Math.min(Math.max(Number.isFinite(asked) ? asked : 0, FIRST_RESULT_ROWS), MAX_RESULT_ROWS);
@@ -269,48 +398,35 @@ export function readFirstResults(
 	const errors: Errors = {};
 	let filled = 0;
 	for (let n = 1; n <= count; n++) {
-		const row: ResultRow = {
-			model: line(form, `model_${n}`),
-			score: tidyScore(line(form, `score_${n}`)),
-			// Only a dot graph has a second number; on bars whatever was typed there is dropped.
-			x: chart === "dots" ? tidyNumber(line(form, `x_${n}`)) : "",
-		};
+		const row = readRow(form, benchmark, `_${n}`);
 		rows.push(row);
-		if (!row.model && !row.score && !row.x) continue;
+		if (![row.model, row.score, ...row.extras, row.setting, row.runs, row.low, row.high].some(Boolean)) continue;
 		filled++;
-		const problem =
-			modelProblem(row.model) ?? scoreProblem(row.score) ?? (chart === "dots" ? secondNumberProblem(row.x) : null);
+		const [problem] = Object.values(rowProblems(row, benchmark));
 		if (problem) errors[`result_${n}`] = problem;
 	}
-	if (filled === 0) errors.results = "Add at least one result: an AI model and its score.";
+	if (filled === 0) errors.results = "Add at least one result: an AI model and what it got.";
+	else if (benchmark.chart === "dots") {
+		const bottom = benchmark.extras.findIndex((extra) => extra.name);
+		if (bottom >= 0 && !rows.some((row) => row.extras[bottom])) {
+			errors.results = `The dot graph needs “${benchmark.extras[bottom]?.name}” for at least one model. Add it, or pick bars.`;
+		}
+	}
 	const test_date = line(form, "test_date");
 	const dateError = testDateProblem(test_date, latest);
 	if (dateError) errors.test_date = dateError;
 	return { results: { rows, test_date }, errors };
 }
 
+/** Reads one result with its own test date and evidence link, as added to a post that exists. */
 export function readScore(
 	form: URLSearchParams,
 	latest: string,
-	chart: Chart,
+	rules: ResultRules,
 ): { input: ScoreInput; errors: Errors } {
-	const input: ScoreInput = {
-		model: line(form, "model"),
-		score: tidyScore(line(form, "score")),
-		x_value: chart === "dots" ? tidyNumber(line(form, "x_value")) : "",
-		run_date: line(form, "run_date"),
-		source_url: line(form, "source_url"),
-	};
-	const errors: Errors = {};
-
-	const modelError = modelProblem(input.model);
-	if (modelError) errors.model = modelError;
-	const scoreError = scoreProblem(input.score);
-	if (scoreError) errors.score = scoreError;
-	if (chart === "dots") {
-		const secondError = secondNumberProblem(input.x_value);
-		if (secondError) errors.x_value = secondError;
-	}
+	const row = readRow(form, rules);
+	const input: ScoreInput = { ...row, run_date: line(form, "run_date"), source_url: line(form, "source_url") };
+	const errors = rowProblems(row, rules);
 
 	const dateError = testDateProblem(input.run_date, latest);
 	if (dateError) errors.run_date = dateError;

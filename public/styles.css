@@ -224,6 +224,7 @@ a.poster:hover .poster-title { text-decoration: underline; text-decoration-thick
 .poster-best { text-align: right; flex: none; margin: 0; }
 .poster-best b { display: block; font-size: clamp(2.5rem, 8vw, 3.6rem); line-height: 0.95; letter-spacing: -0.04em; color: var(--hue); font-variant-numeric: tabular-nums; }
 .poster-best span { font-family: var(--mono); font-size: 0.68rem; letter-spacing: 0.09em; text-transform: uppercase; color: var(--display-dim); margin-top: 0.4rem; }
+.poster-best-long b { font-size: clamp(1.5rem, 5vw, 2.3rem); letter-spacing: -0.02em; line-height: 1.05; }
 .poster-more { font-size: 0.85rem; color: var(--display-dim); margin: 0.9rem 0 0; }
 
 .bars { display: grid; gap: 0.6rem; margin-top: 1.3rem; }
@@ -234,6 +235,9 @@ a.poster:hover .poster-title { text-decoration: underline; text-decoration-thick
 .bar-val { font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
 .bar:first-child .bar-val { color: var(--hue); }
 .bar:nth-child(n + 2) .bar-fill { opacity: 0.55; }
+/* A number with a unit needs more room than a score. */
+.bars-wide .bar { grid-template-columns: minmax(5.5rem, 34%) minmax(0, 1fr) minmax(3rem, max-content); }
+.bars-wide .bar-val { min-width: 5.2rem; white-space: nowrap; }
 .bars-empty .bar { grid-template-columns: 1fr; }
 .bars-empty .bar-track { border-style: dashed; background: transparent; }
 .bars-empty .bar:nth-child(2) { width: 78%; }
@@ -378,6 +382,22 @@ a.poster:hover .poster-title { text-decoration: underline; text-decoration-thick
 .result-val { font-weight: 700; font-size: 1.35rem; line-height: 1.1; text-align: right; font-variant-numeric: tabular-nums; }
 .result:first-child .result-val, .result:first-child .result-rank { color: var(--hue); }
 .result:nth-child(n + 2) .bar-fill { opacity: 0.55; }
+.results-wide .result { grid-template-columns: 1.6rem minmax(0, 1fr) minmax(3.4rem, max-content); }
+.results-wide .result-val { min-width: 5.6rem; font-size: 1.2rem; overflow-wrap: anywhere; }
+.result-setting { display: inline-block; font-weight: 400; font-size: 0.85rem; color: var(--display-dim); margin-left: 0.35rem; }
+/* The lowest and the highest of several runs, as two thin marks on the bar. */
+.result .bar-track { position: relative; }
+.bar-end { position: absolute; top: -0.2rem; bottom: -0.2rem; width: 2px; margin-left: -1px; background: var(--display-text); }
+/* The extra numbers of a result. The columns are the same width in every result, so they line up. */
+.extras { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.35rem 1rem; margin-top: 0.55rem; font-size: 0.85rem; }
+.extras-1 { grid-template-columns: minmax(0, 1fr); }
+.extras > span { display: block; min-width: 0; overflow-wrap: anywhere; }
+.extras > span > span { display: block; font-size: 0.76rem; color: var(--display-dim); }
+.extras b { font-variant-numeric: tabular-nums; }
+@media (min-width: 620px) {
+	.extras-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+	.extras-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 .result-meta { display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; margin-top: 0.4rem; font-size: 0.8rem; color: var(--display-dim); }
 .result-meta a { color: var(--display-text); }
 .result-meta a:hover { color: var(--hue); }
@@ -389,6 +409,9 @@ a.poster:hover .poster-title { text-decoration: underline; text-decoration-thick
 .facts { list-style: none; margin: 1.1rem 0 1.3rem; padding: 0; display: flex; flex-wrap: wrap; gap: 0.45rem; font-size: 0.88rem; }
 .facts li { border: 1.5px solid var(--line-soft); background: #fff; padding: 0.2rem 0.65rem; color: var(--ink-soft); }
 .facts b { color: var(--ink); }
+.how-run { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 0.8rem 1.4rem; margin: 0 0 1.3rem; padding: 0.8rem 0; border-block: 1px solid var(--line-soft); }
+.how-run dt { font-size: 0.85rem; color: var(--ink-soft); }
+.how-run dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
 .prose { max-width: 40rem; }
 .prose p { overflow-wrap: anywhere; }
 .post-body .hero-cta { margin: 1.4rem 0 1rem; }
@@ -480,11 +503,10 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px
 	.form:has(#f-summary:not(:placeholder-shown)) .todo-summary,
 	.form:has(input[name="category"]:checked) .todo-category,
 	.form:has(#f-new_category:not(:placeholder-shown)) .todo-category,
-	.form:has(#f-url:not(:placeholder-shown)) .todo-url,
 	.form:has(#f-test_date:valid) .todo-date,
 	.form:has(.m:not(:placeholder-shown) ~ .s:not(:placeholder-shown)) .todo-results { display: none; }
-	.form:has(#f-name:not(:placeholder-shown)):has(#f-summary:not(:placeholder-shown)):has(#f-url:not(:placeholder-shown)):has(#f-test_date:valid):has(.m:not(:placeholder-shown) ~ .s:not(:placeholder-shown)):is(:has(input[name="category"]:checked), :has(#f-new_category:not(:placeholder-shown))) .todo-left { display: none; }
-	.form:has(#f-name:not(:placeholder-shown)):has(#f-summary:not(:placeholder-shown)):has(#f-url:not(:placeholder-shown)):has(#f-test_date:valid):has(.m:not(:placeholder-shown) ~ .s:not(:placeholder-shown)):is(:has(input[name="category"]:checked), :has(#f-new_category:not(:placeholder-shown))) .todo-done { display: block; }
+	.form:has(#f-name:not(:placeholder-shown)):has(#f-summary:not(:placeholder-shown)):has(#f-test_date:valid):has(.m:not(:placeholder-shown) ~ .s:not(:placeholder-shown)):is(:has(input[name="category"]:checked), :has(#f-new_category:not(:placeholder-shown))) .todo-left { display: none; }
+	.form:has(#f-name:not(:placeholder-shown)):has(#f-summary:not(:placeholder-shown)):has(#f-test_date:valid):has(.m:not(:placeholder-shown) ~ .s:not(:placeholder-shown)):is(:has(input[name="category"]:checked), :has(#f-new_category:not(:placeholder-shown))) .todo-done { display: block; }
 }
 
 /* The check page shown before posting. */
@@ -519,6 +541,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px
 	column-gap: 0.55rem; margin-top: 1.2rem; font-family: var(--mono); font-size: 0.72rem; color: var(--display-dim);
 }
 .plot-full { grid-template-rows: auto 18rem 1.5rem auto; }
+.plot-wide { grid-template-columns: 2.9rem minmax(0, 1fr); }
 .plot > span { display: block; }
 .plot-yname, .plot-xname { letter-spacing: 0.08em; text-transform: uppercase; color: var(--display-text); }
 .plot-yname { grid-column: 1 / -1; margin-bottom: 0.75rem; }
@@ -552,33 +575,51 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px
 .result-rank .dot-key { margin-top: -0.15rem; }
 .result-meta b { color: var(--display-text); }
 
-/* The posting form shows the boxes for the second number only when "Dots" is
-   picked, and the matching example graph. Where the browser cannot tell which
-   is picked, both stay visible and the form still works. */
-.field .only-dots label.sub { margin-top: 1rem; }
-.only-dots > .hint { margin-bottom: 0.4rem; }
+/* The posting form shows a box only when it is of use: the unit once the main result is not
+   a score, a line for the next extra number once the one before it has a name, and a box for
+   each named extra number beside every model. Where the browser cannot tell, everything stays
+   visible and the form still works. */
+.field p.sub { margin: 0.7rem 0 0; font-size: 0.95rem; }
+.short { max-width: 9rem; }
+.only-measured > label.sub, .only-other > p.sub { display: block; margin-top: 1rem; }
+.only-measured > .hint { margin: 0.2rem 0 0.45rem; }
+.extra-line { display: grid; grid-template-columns: minmax(0, 1fr) 7rem; gap: 0.5rem; max-width: 34rem; }
+.extra-line .err { grid-column: 1 / -1; }
 .entry-demo .plot { margin-top: 0.4rem; grid-template-rows: auto 8.5rem 1.5rem auto; }
 @supports selector(:has(*)) {
+	.form:has(#f-measure-score:checked) .only-measured,
+	.form:not(:has(#f-measure-score:checked)) .only-score,
+	.form:not(:has(#f-measure-other:checked)) .only-other,
 	.form:has(#f-chart-bars:checked) .only-dots,
 	.form:has(#f-chart-dots:checked) .only-bars { display: none; }
-	.form:has(#f-chart-dots:checked) .entry-head,
-	.form:has(#f-chart-dots:checked) .entry-row { grid-template-columns: minmax(0, 1fr) 5.2rem 6.6rem; }
-	/* With dots picked, two more things are needed: the name of the second number, and a
-	   result row that has all three boxes filled. */
-	.todo-left a.todo-xlabel { display: none; }
-	.form:has(#f-chart-dots:checked):has(#f-x_label:placeholder-shown) .todo-left a.todo-xlabel,
-	.form:has(#f-chart-dots:checked):not(:has(.m:not(:placeholder-shown) ~ .s:not(:placeholder-shown) ~ .x:not(:placeholder-shown))) .todo-left a.todo-results { display: inline; }
-	.form:has(#f-chart-dots:checked):has(#f-x_label:placeholder-shown) .todo-left,
-	.form:has(#f-chart-dots:checked):not(:has(.m:not(:placeholder-shown) ~ .s:not(:placeholder-shown) ~ .x:not(:placeholder-shown))) .todo-left { display: flex !important; }
-	.form:has(#f-chart-dots:checked):has(#f-x_label:placeholder-shown) .todo-done,
-	.form:has(#f-chart-dots:checked):not(:has(.m:not(:placeholder-shown) ~ .s:not(:placeholder-shown) ~ .x:not(:placeholder-shown))) .todo-done { display: none !important; }
-	.form:has(#f-chart-dots:checked) .need-rows:not(:has(.m:not(:placeholder-shown) ~ .s:not(:placeholder-shown) ~ .x:not(:placeholder-shown))) .need { color: var(--signal-ink); border-color: var(--signal); }
-	.form:has(#f-chart-dots:checked) .need-rows:not(:has(.m:not(:placeholder-shown) ~ .s:not(:placeholder-shown) ~ .x:not(:placeholder-shown))) .need::after { content: "to fill"; }
+	.extra-line:has(> .extra-name:placeholder-shown) + .extra-line:has(> .extra-name:placeholder-shown) { display: none; }
+	.form:has(#f-extra1_name:placeholder-shown) .extra-box-1,
+	.form:has(#f-extra2_name:placeholder-shown) .extra-box-2,
+	.form:has(#f-extra3_name:placeholder-shown) .extra-box-3,
+	.form:has(#f-extra4_name:placeholder-shown) .extra-box-4,
+	.form:not(:has(.extra-name:not(:placeholder-shown))) .boxes-extra { display: none; }
+	/* With dots picked, one more thing is needed: an extra number to go along the bottom. */
+	.todo-left a.todo-extra { display: none; }
+	.form:has(#f-chart-dots:checked):not(:has(.extra-name:not(:placeholder-shown))) .todo-left a.todo-extra { display: inline; }
+	.form:has(#f-chart-dots:checked):not(:has(.extra-name:not(:placeholder-shown))) .todo-left { display: flex !important; }
+	.form:has(#f-chart-dots:checked):not(:has(.extra-name:not(:placeholder-shown))) .todo-done { display: none !important; }
 }
+
+/* Small boxes with their name above them: extra numbers, the setting and the runs. */
+.boxes { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 0.5rem; align-items: end; }
+.entry-row > .boxes, .entry-row > .run-details { grid-column: 1 / -1; }
+.box { display: grid; gap: 0.2rem; font-weight: 400 !important; font-size: 0.85rem; min-width: 0; }
+.box > span { color: var(--ink-soft); overflow-wrap: anywhere; }
+.box input { padding: 0.45rem 0.6rem; font-size: 0.95rem; }
+.run-details summary { cursor: pointer; font-size: 0.88rem; color: var(--ink-soft); padding: 0.15rem 0; }
+.run-details summary:hover, .run-details[open] summary { color: var(--ink); }
+.run-details .boxes { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0.35rem 0 0.4rem; }
+.score-form .run-details .boxes { max-width: 30rem; }
+.score-form .run-details { grid-column: 1 / -1; }
 
 /* Results typed on the posting form, next to an example of the graph they become. */
 .entry { display: grid; grid-template-columns: minmax(0, 1fr) 15rem; gap: 1.2rem; align-items: start; margin-top: 0.5rem; }
-.entry-rows { display: grid; gap: 0.5rem; }
+.entry-rows { display: grid; gap: 0.9rem; }
 .entry-head, .entry-row { display: grid; grid-template-columns: minmax(0, 1fr) 7.5rem; gap: 0.5rem; margin: 0; }
 .entry-head { font-size: 0.85rem; font-weight: 700; }
 .entry-row .err { grid-column: 1 / -1; }
@@ -592,7 +633,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px
 }
 .entry-demo .kicker { display: block; margin: 0; }
 .entry-demo .bars { margin-top: 0.8rem; gap: 0.5rem; }
-.entry-demo .bar { grid-template-columns: 4.2rem minmax(0, 1fr) 1.8rem; gap: 0.5rem; font-size: 0.85rem; }
+.entry-demo .bar { grid-template-columns: 4.2rem minmax(0, 1fr) 2.4rem; gap: 0.5rem; font-size: 0.85rem; }
 
 /* ---------- Documents ---------- */
 
@@ -643,6 +684,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px
 	.post-who b { white-space: normal; overflow-wrap: anywhere; }
 	.hero-cta { column-gap: 1rem; }
 	.more { margin-left: 0; }
+	.form-actions { column-gap: 1.1rem; }
 	.host { margin-left: 0; flex-basis: 100%; }
 }
 

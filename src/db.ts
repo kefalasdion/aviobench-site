@@ -1,7 +1,9 @@
 // Everything the site reads from and writes to its database.
 
+import type { Better, ExtraNumber, Measure } from "./measures";
+import { MEASURES } from "./measures";
 import type { BenchmarkInput, Chart, ScoreInput } from "./validate";
-import { modelKey, slugify } from "./validate";
+import { modelKey, namedExtras, slugify } from "./validate";
 
 export interface Category {
 	id: number;
@@ -21,11 +23,19 @@ export interface Benchmark {
 	description: string;
 	url: string;
 	task_count: number | null;
+	/** What the main result means, in the author's words, or the usual name for it. */
 	metric: string;
-	/** How the graph is drawn: bars, or dots (score against a second number). */
+	/** The kind of main result, its unit, and whether a higher or a lower number is better. */
+	measure: Measure;
+	unit: string;
+	better: Better;
+	/** The extra numbers that can go with every result. */
+	extras: ExtraNumber[];
+	/** How the graph is drawn: bars, or dots (the main result against the first extra number). */
 	chart: Chart;
-	/** What the second number of a dot graph is, e.g. "Cost per task ($)". */
-	x_label: string;
+	/** How the test was run and what was timed. Empty when the author did not say. */
+	method: string;
+	timing: string;
 	created_at: string;
 	updated_at: string;
 	login: string;
@@ -36,11 +46,14 @@ export interface Benchmark {
 	hue: number;
 }
 
+/** The extra numbers of one result, by slot. */
+export type ExtraValues = Record<string, number>;
+
 export interface TopScore {
 	model: string;
+	setting: string;
 	score: number;
-	/** The second number, on a post drawn as dots. */
-	x_value: number | null;
+	extras: ExtraValues;
 }
 
 /** How many of a post's best results come with it in the feed: three for bars, all of these for dots. */
@@ -56,8 +69,13 @@ export interface Score {
 	id: number;
 	benchmark_id: number;
 	model: string;
+	/** What tells this result apart from others of the same model, e.g. "high thinking". */
+	setting: string;
 	score: number;
-	x_value: number | null;
+	extras: ExtraValues;
+	runs: number | null;
+	low: number | null;
+	high: number | null;
 	run_date: string | null;
 	source_url: string | null;
 }
@@ -92,9 +110,22 @@ export const MAX_SCORES_PER_BENCHMARK = 200;
 const PAGE = 10;
 
 const BENCHMARK_COLUMNS = `b.id, b.slug, b.user_id, b.name, b.summary, b.description, b.url,
-	b.task_count, b.metric, b.chart, b.x_label, b.created_at, b.updated_at,
+	b.task_count, b.metric, b.measure, b.unit, b.better, b.extras, b.chart, b.method, b.timing,
+	b.created_at, b.updated_at,
 	u.login, u.name AS author_name, u.github_id,
 	c.slug AS category_slug, c.name AS category_name, c.hue`;
+
+/** Rows as the database gives them: the extra numbers are kept there as text. */
+type Stored<T> = Omit<T, "extras"> & { extras: string };
+
+function unpack<T extends { extras: unknown }>(row: Stored<T>): T {
+	return { ...row, extras: JSON.parse(row.extras) } as unknown as T;
+}
+
+/** Best result first, whichever way is better. For results "s" of a benchmark under the name given. */
+export function bestFirst(benchmark: string): string {
+	return `CASE ${benchmark}.better WHEN 'lower' THEN s.score ELSE -s.score END, s.id`;
+}
 
 const BENCHMARK_FROM = `benchmarks b JOIN users u ON u.id = b.user_id JOIN categories c ON c.id = b.category_id`;
 
@@ -103,10 +134,13 @@ const BENCHMARK_FROM = `benchmarks b JOIN users u ON u.id = b.user_id JOIN categ
 // A model's score on one benchmark is its best result there. Its score in a
 // category is the average over that category's benchmarks. Its total is the
 // average of its category scores, so one crowded category cannot dominate.
+// Only benchmarks scored from 0 to 100 count: a time or a cost cannot be
+// averaged with a score.
 const MODEL_STATS_SQL = `
 	WITH best AS (
 		SELECT s.model_key, s.benchmark_id, MAX(s.score) AS score
-		  FROM scores s GROUP BY s.model_key, s.benchmark_id
+		  FROM scores s JOIN benchmarks sb ON sb.id = s.benchmark_id AND sb.measure = 'score'
+		 GROUP BY s.model_key, s.benchmark_id
 	)
 	SELECT best.model_key AS key, c.slug, c.name, c.hue,
 	       AVG(best.score) AS score, COUNT(*) AS benchmarks
@@ -123,6 +157,7 @@ const MODEL_META_SQL = `
 		       COUNT(DISTINCT s.benchmark_id) AS benchmarks,
 		       COUNT(DISTINCT b.user_id) AS developers
 		  FROM scores s JOIN benchmarks b ON b.id = s.benchmark_id
+		 WHERE b.measure = 'score'
 		 GROUP BY s.model_key
 	  ) m JOIN scores first ON first.id = m.first_id`;
 
@@ -275,19 +310,31 @@ function pruneCategories(env: Env): D1PreparedStatement {
 interface TopRow {
 	benchmark_id: number;
 	model: string;
+	setting: string;
 	score: number;
-	x_value: number | null;
+	extras: string;
 	total: number;
 }
 
+/** The best few results of the benchmarks whose ids the inner query gives, best first within each. */
+function topResultsSql(ids: string): string {
+	return `SELECT benchmark_id, model, setting, score, extras, total FROM (
+				SELECT s.benchmark_id, s.model, s.setting, s.score, s.extras,
+				       ROW_NUMBER() OVER (PARTITION BY s.benchmark_id ORDER BY ${bestFirst("owner")}) AS place,
+				       COUNT(*) OVER (PARTITION BY s.benchmark_id) AS total
+				  FROM scores s JOIN benchmarks owner ON owner.id = s.benchmark_id
+				 WHERE s.benchmark_id IN (${ids})
+			 ) WHERE place <= ${FEED_RESULTS} ORDER BY benchmark_id, place`;
+}
+
 /** Turns benchmarks into posts by giving each its best few results and its number of results. */
-function withTopResults(rows: Benchmark[], tops: TopRow[]): Post[] {
-	const posts: Post[] = rows.map((row) => ({ ...row, top: [], score_count: 0 }));
+function withTopResults(rows: Stored<Benchmark>[], tops: TopRow[]): Post[] {
+	const posts: Post[] = rows.map((row) => ({ ...unpack<Benchmark>(row), top: [], score_count: 0 }));
 	const byId = new Map(posts.map((post) => [post.id, post]));
 	for (const row of tops) {
 		const post = byId.get(row.benchmark_id);
 		if (!post) continue;
-		post.top.push({ model: row.model, score: row.score, x_value: row.x_value });
+		post.top.push({ model: row.model, setting: row.setting, score: row.score, extras: JSON.parse(row.extras) });
 		post.score_count = row.total;
 	}
 	return posts;
@@ -299,16 +346,9 @@ export async function loadPostsBy(env: Env, userId: number): Promise<Post[]> {
 		env.DB.prepare(
 			`SELECT ${BENCHMARK_COLUMNS} FROM ${BENCHMARK_FROM} WHERE b.user_id = ?1 ORDER BY b.id DESC LIMIT 200`,
 		).bind(userId),
-		env.DB.prepare(
-			`SELECT benchmark_id, model, score, x_value, total FROM (
-				SELECT s.benchmark_id, s.model, s.score, s.x_value,
-				       ROW_NUMBER() OVER (PARTITION BY s.benchmark_id ORDER BY s.score DESC, s.id) AS place,
-				       COUNT(*) OVER (PARTITION BY s.benchmark_id) AS total
-				  FROM scores s JOIN benchmarks b ON b.id = s.benchmark_id WHERE b.user_id = ?1
-			 ) WHERE place <= ${FEED_RESULTS} ORDER BY benchmark_id, place`,
-		).bind(userId),
+		env.DB.prepare(topResultsSql("SELECT id FROM benchmarks WHERE user_id = ?1")).bind(userId),
 	]);
-	return withTopResults((list?.results ?? []) as Benchmark[], (tops?.results ?? []) as TopRow[]);
+	return withTopResults((list?.results ?? []) as Stored<Benchmark>[], (tops?.results ?? []) as TopRow[]);
 }
 
 /**
@@ -321,19 +361,12 @@ function feedStatements(env: Env, categorySlug: string | null, before: number | 
 	               ORDER BY b.id DESC LIMIT ${PAGE + 1}`;
 	return [
 		env.DB.prepare(`SELECT ${BENCHMARK_COLUMNS} ${batch}`).bind(categorySlug, before),
-		env.DB.prepare(
-			`SELECT benchmark_id, model, score, x_value, total FROM (
-				SELECT s.benchmark_id, s.model, s.score, s.x_value,
-				       ROW_NUMBER() OVER (PARTITION BY s.benchmark_id ORDER BY s.score DESC, s.id) AS place,
-				       COUNT(*) OVER (PARTITION BY s.benchmark_id) AS total
-				  FROM scores s WHERE s.benchmark_id IN (SELECT b.id ${batch})
-			 ) WHERE place <= ${FEED_RESULTS} ORDER BY benchmark_id, place`,
-		).bind(categorySlug, before),
+		env.DB.prepare(topResultsSql(`SELECT b.id ${batch}`)).bind(categorySlug, before),
 	];
 }
 
 function readFeedBatch(list: D1Result | undefined, tops: D1Result | undefined): FeedBatch {
-	const rows = (list?.results ?? []) as Benchmark[];
+	const rows = (list?.results ?? []) as Stored<Benchmark>[];
 	const posts = withTopResults(rows.slice(0, PAGE), (tops?.results ?? []) as TopRow[]);
 	return { posts, older: rows.length > PAGE ? (posts[posts.length - 1]?.id ?? null) : null };
 }
@@ -371,19 +404,30 @@ export async function loadFeed(env: Env, categorySlug: string | null, before: nu
 // ---------- One benchmark ----------
 
 export async function getBenchmark(env: Env, slug: string): Promise<Benchmark | null> {
-	return env.DB.prepare(`SELECT ${BENCHMARK_COLUMNS} FROM ${BENCHMARK_FROM} WHERE b.slug = ?1`)
+	const row = await env.DB.prepare(`SELECT ${BENCHMARK_COLUMNS} FROM ${BENCHMARK_FROM} WHERE b.slug = ?1`)
 		.bind(slug)
-		.first<Benchmark>();
+		.first<Stored<Benchmark>>();
+	return row ? unpack<Benchmark>(row) : null;
 }
 
+/** Every result of one benchmark, best first. */
 export async function listScores(env: Env, benchmarkId: number): Promise<Score[]> {
 	const { results } = await env.DB.prepare(
-		`SELECT id, benchmark_id, model, score, x_value, run_date, source_url
-		   FROM scores WHERE benchmark_id = ?1 ORDER BY score DESC, id ASC`,
+		`SELECT s.id, s.benchmark_id, s.model, s.setting, s.score, s.extras, s.runs, s.low, s.high, s.run_date, s.source_url
+		   FROM scores s JOIN benchmarks b ON b.id = s.benchmark_id
+		  WHERE s.benchmark_id = ?1 ORDER BY ${bestFirst("b")}`,
 	)
 		.bind(benchmarkId)
-		.all<Score>();
-	return results;
+		.all<Stored<Score>>();
+	return results.map((row) => unpack<Score>(row));
+}
+
+/** The largest number among a benchmark's main results, counting the highest of several runs. */
+export async function largestResult(env: Env, benchmarkId: number): Promise<number> {
+	const row = await env.DB.prepare("SELECT MAX(MAX(score, COALESCE(high, 0))) AS top FROM scores WHERE benchmark_id = ?1")
+		.bind(benchmarkId)
+		.first<{ top: number | null }>();
+	return row?.top ?? 0;
 }
 
 export async function countBenchmarksBy(env: Env, userId: number): Promise<number> {
@@ -418,6 +462,11 @@ function taskCount(input: BenchmarkInput): number | null {
 	return input.task_count ? Number(input.task_count) : null;
 }
 
+/** What a post is called to measure: the author's words, or the usual name for that kind of result. */
+export function metricName(input: BenchmarkInput): string {
+	return input.metric || MEASURES[input.measure].name;
+}
+
 /** Saves a new benchmark and returns its web address part and its number. */
 export async function createBenchmark(
 	env: Env,
@@ -430,8 +479,9 @@ export async function createBenchmark(
 	for (let attempt = 1; attempt <= 30; attempt++) {
 		const slug = attempt === 1 ? base : `${base}-${attempt}`;
 		const result = await env.DB.prepare(
-			`INSERT INTO benchmarks (slug, user_id, category_id, name, summary, description, url, task_count, metric, chart, x_label)
-			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+			`INSERT INTO benchmarks (slug, user_id, category_id, name, summary, description, url, task_count, metric, chart,
+			                         measure, unit, better, extras, method, timing)
+			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
 			 ON CONFLICT(slug) DO NOTHING`,
 		)
 			.bind(
@@ -443,9 +493,14 @@ export async function createBenchmark(
 				input.description,
 				input.url,
 				taskCount(input),
-				input.metric || "Score",
+				metricName(input),
 				input.chart,
-				input.x_label,
+				input.measure,
+				input.unit,
+				input.better,
+				JSON.stringify(namedExtras(input)),
+				input.method,
+				input.timing,
 			)
 			.run();
 		if (result.meta.changes > 0) return { slug, id: result.meta.last_row_id };
@@ -454,11 +509,13 @@ export async function createBenchmark(
 }
 
 export async function updateBenchmark(env: Env, id: number, categoryId: number, input: BenchmarkInput): Promise<void> {
+	// An extra number whose name was emptied is gone, and so are its values on the results.
+	const unused = input.extras.flatMap(({ name }, index) => (name ? [] : [`'$."${index + 1}"'`]));
 	await env.DB.batch([
 		env.DB.prepare(
 			`UPDATE benchmarks
 			    SET name = ?2, summary = ?3, description = ?4, category_id = ?5, url = ?6, task_count = ?7, metric = ?8,
-			        chart = ?9, x_label = ?10,
+			        chart = ?9, measure = ?10, unit = ?11, better = ?12, extras = ?13, method = ?14, timing = ?15,
 			        updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
 			  WHERE id = ?1`,
 		).bind(
@@ -469,10 +526,20 @@ export async function updateBenchmark(env: Env, id: number, categoryId: number, 
 			categoryId,
 			input.url,
 			taskCount(input),
-			input.metric || "Score",
+			metricName(input),
 			input.chart,
-			input.x_label,
+			input.measure,
+			input.unit,
+			input.better,
+			JSON.stringify(namedExtras(input)),
+			input.method,
+			input.timing,
 		),
+		...(unused.length > 0
+			? [
+					env.DB.prepare(`UPDATE scores SET extras = json_remove(extras, ${unused.join(", ")}) WHERE benchmark_id = ?1`).bind(id),
+				]
+			: []),
 		pruneCategories(env),
 	]);
 }
@@ -485,6 +552,15 @@ export async function addScore(env: Env, benchmarkId: number, input: ScoreInput)
 	await addScores(env, benchmarkId, [input]);
 }
 
+/** Turns the extra numbers of a result, as typed, into values by slot. Empty ones are left out. */
+export function extraValues(typed: string[]): ExtraValues {
+	return Object.fromEntries(typed.flatMap((value, index) => (value === "" ? [] : [[String(index + 1), Number(value)]])));
+}
+
+function optionalNumber(typed: string): number | null {
+	return typed === "" ? null : Number(typed);
+}
+
 /** Saves several results for one benchmark together: all of them, or none. */
 export async function addScores(env: Env, benchmarkId: number, inputs: ScoreInput[]): Promise<void> {
 	if (inputs.length === 0) return;
@@ -493,8 +569,9 @@ export async function addScores(env: Env, benchmarkId: number, inputs: ScoreInpu
 		// "GPT 5"), the spelling already in use is kept, so names stay consistent.
 		...inputs.map((input) =>
 			env.DB.prepare(
-				`INSERT INTO scores (benchmark_id, model, model_key, score, run_date, source_url, x_value)
-				 VALUES (?1, COALESCE((SELECT model FROM scores WHERE model_key = ?3 ORDER BY id LIMIT 1), ?2), ?3, ?4, ?5, ?6, ?7)`,
+				`INSERT INTO scores (benchmark_id, model, model_key, score, run_date, source_url, extras, setting, runs, low, high)
+				 VALUES (?1, COALESCE((SELECT model FROM scores WHERE model_key = ?3 ORDER BY id LIMIT 1), ?2), ?3, ?4, ?5, ?6,
+				         ?7, ?8, ?9, ?10, ?11)`,
 			).bind(
 				benchmarkId,
 				input.model,
@@ -502,7 +579,11 @@ export async function addScores(env: Env, benchmarkId: number, inputs: ScoreInpu
 				Number(input.score),
 				input.run_date || null,
 				input.source_url || null,
-				input.x_value === "" ? null : Number(input.x_value),
+				JSON.stringify(extraValues(input.extras)),
+				input.setting,
+				optionalNumber(input.runs),
+				optionalNumber(input.low),
+				optionalNumber(input.high),
 			),
 		),
 		env.DB.prepare(

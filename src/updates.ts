@@ -3,7 +3,7 @@
 // Every five minutes `sendUpdates` looks for news and sends it.
 
 import { randomToken } from "./auth";
-import { getBenchmark } from "./db";
+import { bestFirst, getBenchmark } from "./db";
 import { confirmEmail, updateEmail, type EmailText, type Result } from "./emails";
 
 const MINUTE = 60 * 1000;
@@ -189,9 +189,9 @@ async function sendNotice(env: Env, origin: string, notice: Notice, limit: numbe
 	const [benchmark, { results }] = await Promise.all([
 		getBenchmark(env, notice.slug),
 		env.DB.prepare(
-			`SELECT model, score FROM scores
-			  WHERE benchmark_id = ?1 AND created_at > ?2 AND created_at <= ?3
-			  ORDER BY score DESC, id ASC`,
+			`SELECT s.model, s.setting, s.score FROM scores s JOIN benchmarks b ON b.id = s.benchmark_id
+			  WHERE s.benchmark_id = ?1 AND s.created_at > ?2 AND s.created_at <= ?3
+			  ORDER BY ${bestFirst("b")}`,
 		)
 			.bind(notice.benchmark_id, notice.since, notice.seen_until)
 			.all<Result>(),

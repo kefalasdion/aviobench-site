@@ -22,21 +22,19 @@ import {
 import {
 	addModerator,
 	addScore,
-	addScores,
 	blockUser,
-	countBenchmarksBy,
-	countRecentBenchmarksBy,
 	countReportedPosts,
 	countScores,
-	createBenchmark,
 	deleteBenchmark,
 	deleteScore,
 	dismissReports,
+	extraValues,
 	findUserByGithubId,
 	getBenchmark,
 	hasReported,
 	isAppointedModerator,
 	knownSpellings,
+	largestResult,
 	listCategoryChoices,
 	listModelNames,
 	listModerators,
@@ -48,9 +46,8 @@ import {
 	loadMorePosts,
 	loadModels,
 	loadPostsBy,
-	MAX_BENCHMARKS_PER_USER,
-	MAX_NEW_POSTS_PER_DAY,
 	MAX_SCORES_PER_BENCHMARK,
+	metricName,
 	peekCategory,
 	removeModerator,
 	reportBenchmark,
@@ -60,12 +57,18 @@ import {
 	type Score,
 } from "./db";
 import { escapeHtml, type Html } from "./html";
+import { compareResults, MEASURES } from "./measures";
+import { postingRefusal, publishBenchmark } from "./publish";
 import { CONFIRM_DAYS, confirmSubscriber, isSubscriber, readKey, removeSubscriber, requestUpdates, sendUpdates } from "./updates";
 import {
 	EMPTY_BENCHMARK,
+	EMPTY_ROW,
 	EMPTY_SCORE,
+	extraSlots,
+	firstScores,
 	MAX_RESULT_ROWS,
 	modelKey,
+	namedExtras,
 	readBenchmark,
 	readEmail,
 	readFirstResults,
@@ -94,7 +97,7 @@ import {
 } from "./views";
 
 const CANONICAL_HOST = "aviobench.com";
-const MAX_FORM_BYTES = 32 * 1024;
+const MAX_FORM_BYTES = 64 * 1024;
 
 /** Where Cloudflare's "are you a person?" check (Turnstile) is served from. */
 const PERSON_CHECK_HOST = "https://challenges.cloudflare.com";
@@ -150,7 +153,7 @@ function page(
 		body: Html;
 		status?: number;
 		noindex?: boolean;
-		script?: "feed" | "person-check";
+		script?: "feed" | "person-check" | "post-form";
 		/** The page shows the "are you a person?" check, so it may load Cloudflare's script for it. */
 		personCheck?: boolean;
 	},
@@ -288,52 +291,11 @@ function ownerGithubIds(env: Env): number[] {
 		.filter((id) => Number.isInteger(id) && id > 0);
 }
 
-/** Sends a signed-out visitor to sign in first; tells a blocked account why it cannot post. */
-function mustPost(c: Ctx): Response | null {
+/** Sends a signed-out visitor to sign in first, and tells an account that cannot post now why not. */
+async function mustPost(c: Ctx): Promise<Response | null> {
 	if (!c.user) return redirect(`/signin?next=${encodeURIComponent(c.path)}`);
-	if (c.user.blocked) {
-		return message(c, 403, "This account cannot post", "This account has been blocked from posting on AvioBench.");
-	}
-	return null;
-}
-
-/** A GitHub account must be this old before it can post. Throwaway spam accounts are new. */
-const MIN_ACCOUNT_AGE_DAYS = 3;
-
-/**
- * The limits that keep spam out: an account that is too new, or one that has
- * already posted its share for the day, is told so before it fills in the form.
- * They do not apply to the site's owner.
- */
-async function postingLimit(c: Ctx, user: User): Promise<Response | null> {
-	if (user.isAdmin) return null;
-	const made = user.github_created_at ? Date.parse(user.github_created_at) : Number.NaN;
-	if (Number.isFinite(made)) {
-		const opens = made + MIN_ACCOUNT_AGE_DAYS * 24 * 60 * 60 * 1000;
-		if (opens > Date.now()) {
-			const day = new Date(opens).toLocaleDateString("en-GB", {
-				day: "numeric",
-				month: "long",
-				year: "numeric",
-				timeZone: "UTC",
-			});
-			return message(
-				c,
-				403,
-				"Your GitHub account is new",
-				`To keep spam out, a GitHub account can post here once it is ${MIN_ACCOUNT_AGE_DAYS} days old. Yours can post from ${day}.`,
-			);
-		}
-	}
-	if ((await countRecentBenchmarksBy(c.env, user.id)) >= MAX_NEW_POSTS_PER_DAY) {
-		return message(
-			c,
-			429,
-			"That is enough for one day",
-			`To keep spam out, one account can post up to ${MAX_NEW_POSTS_PER_DAY} benchmarks in 24 hours. Please come back tomorrow.`,
-		);
-	}
-	return null;
+	const refusal = await postingRefusal(c.env, c.user);
+	return refusal ? message(c, refusal.status, refusal.heading, refusal.text) : null;
 }
 
 /**
@@ -517,6 +479,7 @@ async function formPage(
 		body: benchmarkFormBody(mode, action, input, errors, cancelHref, categories, results, modelNames, focusRow, today()),
 		status,
 		noindex: true,
+		script: "post-form",
 	});
 }
 
@@ -528,12 +491,13 @@ async function previewPage(
 	results: FirstResults,
 	category: { slug: string; name: string; hue: number },
 ): Promise<Response> {
-	const filled = results.rows.filter((row) => row.model);
+	const filled = firstScores(results);
 	// A model already on the site keeps the spelling in use there, as it will when saved.
 	const spellings = await knownSpellings(
 		c.env,
 		filled.map((row) => modelKey(row.model)),
 	);
+	const better = compareResults(input.better);
 	const scores: Score[] = filled
 		.map((row, index) => {
 			const key = modelKey(row.model);
@@ -542,13 +506,17 @@ async function previewPage(
 				id: index,
 				benchmark_id: 0,
 				model: spellings.get(key) ?? row.model,
+				setting: row.setting,
 				score: Number(row.score),
-				x_value: input.chart === "dots" && row.x !== "" ? Number(row.x) : null,
-				run_date: results.test_date,
+				extras: extraValues(row.extras),
+				runs: row.runs ? Number(row.runs) : null,
+				low: row.low ? Number(row.low) : null,
+				high: row.high ? Number(row.high) : null,
+				run_date: row.run_date,
 				source_url: null,
 			};
 		})
-		.sort((a, b) => b.score - a.score || a.id - b.id);
+		.sort((a, b) => better(a.score, b.score) || a.id - b.id);
 	const now = new Date();
 	const stamp = `${now.toISOString().slice(0, 19)}Z`;
 	const benchmark: Benchmark = {
@@ -560,9 +528,14 @@ async function previewPage(
 		description: input.description,
 		url: input.url,
 		task_count: input.task_count ? Number(input.task_count) : null,
-		metric: input.metric || "Score",
+		metric: metricName(input),
+		measure: input.measure,
+		unit: input.unit,
+		better: input.better,
+		extras: namedExtras(input),
 		chart: input.chart,
-		x_label: input.x_label,
+		method: input.method,
+		timing: input.timing,
 		created_at: stamp,
 		updated_at: stamp,
 		login: user.login,
@@ -584,19 +557,17 @@ async function previewPage(
 const NO_SUCH_CATEGORY = "That category is no longer there. Pick another, or create your own.";
 
 async function createAction(c: Ctx): Promise<Response> {
-	const blocked = mustPost(c);
-	if (blocked || !c.user) return blocked ?? notFound(c);
-	const limited = await postingLimit(c, c.user);
-	if (limited) return limited;
+	const refused = await mustPost(c);
+	if (refused || !c.user) return refused ?? notFound(c);
 	const form = await readForm(c.request);
 	if (!form) return message(c, 400, "Something went wrong", BAD_FORM);
 	const { input, errors: detailErrors } = readBenchmark(form);
-	const { results, errors: resultErrors } = readFirstResults(form, today(), input.chart);
+	const { results, errors: resultErrors } = readFirstResults(form, today(), input);
 	const { rows } = results;
 	if (form.has("more")) {
 		// "Add another model" was pressed: show the form again with one more row and
 		// everything typed so far. Nothing is saved or checked yet.
-		const grown = rows.length < MAX_RESULT_ROWS ? [...rows, { model: "", score: "", x: "" }] : rows;
+		const grown = rows.length < MAX_RESULT_ROWS ? [...rows, EMPTY_ROW] : rows;
 		const focusRow = grown.length > rows.length ? grown.length : 0;
 		return formPage(c, "new", "/new", input, {}, "/", 200, { ...results, rows: grown }, focusRow);
 	}
@@ -606,38 +577,17 @@ async function createAction(c: Ctx): Promise<Response> {
 		return formPage(c, "new", "/new", input, {}, "/", 200, results);
 	}
 	if (Object.keys(errors).length > 0) return formPage(c, "new", "/new", input, errors, "/", 422, results);
-	if (!c.user.isAdmin && (await countBenchmarksBy(c.env, c.user.id)) >= MAX_BENCHMARKS_PER_USER) {
-		return message(
-			c,
-			429,
-			"You have reached the limit",
-			`One account can post up to ${MAX_BENCHMARKS_PER_USER} benchmarks. Delete one you no longer need, or get in touch.`,
-		);
-	}
 	const category = await peekCategory(c.env, input);
 	if (!category) return formPage(c, "new", "/new", input, { category: NO_SUCH_CATEGORY }, "/", 422, results);
 
 	// Nothing is saved until the author has seen the post and pressed "Post it now".
 	if (form.get("confirm") !== "1") return previewPage(c, c.user, input, results, category);
 
-	const categoryId = await resolveCategory(c.env, input);
-	if (categoryId === null) {
-		return formPage(c, "new", "/new", input, { category: NO_SUCH_CATEGORY }, "/", 422, results);
-	}
-	const { slug, id } = await createBenchmark(c.env, c.user.id, categoryId, input);
-	// Every result typed on the form was measured on the form's test date.
-	const first = rows
-		.filter((row) => row.model)
-		.map((row) => ({ model: row.model, score: row.score, x_value: row.x, run_date: results.test_date, source_url: "" }));
-	try {
-		await addScores(c.env, id, first);
-	} catch (error) {
-		// A post is never left without results: take it back and ask the author to try again.
-		console.error(JSON.stringify({ message: "results from the posting form were not saved", slug, error: String(error) }));
-		await deleteBenchmark(c.env, id);
-		return message(c, 500, "Something went wrong", "Your post was not saved. Please go back and try again.");
-	}
-	return redirect(`/b/${slug}?done=posted`);
+	const published = await publishBenchmark(c.env, c.user.id, input, firstScores(results));
+	if (published.ok) return redirect(`/b/${published.slug}?done=posted`);
+	return published.reason === "no-category"
+		? formPage(c, "new", "/new", input, { category: NO_SUCH_CATEGORY }, "/", 422, results)
+		: message(c, 500, "Something went wrong", "Your post was not saved. Please go back and try again.");
 }
 
 async function updateAction(c: Ctx, benchmark: Benchmark): Promise<Response> {
@@ -646,6 +596,9 @@ async function updateAction(c: Ctx, benchmark: Benchmark): Promise<Response> {
 	const form = await readForm(c.request);
 	if (!form) return message(c, 400, "Something went wrong", BAD_FORM);
 	const { input, errors } = readBenchmark(form);
+	if (input.measure === "score" && benchmark.measure !== "score" && (await largestResult(c.env, benchmark.id)) > 100) {
+		errors.measure = "Some results on this post are above 100, so they cannot be scores from 0 to 100.";
+	}
 	if (Object.keys(errors).length > 0) return formPage(c, "edit", action, input, errors, back, 422);
 	const categoryId = await resolveCategory(c.env, input);
 	if (categoryId === null) return formPage(c, "edit", action, input, { category: NO_SUCH_CATEGORY }, back, 422);
@@ -857,7 +810,7 @@ async function moderationRoutes(c: Ctx, segments: string[]): Promise<Response> {
 async function addScoreAction(c: Ctx, benchmark: Benchmark): Promise<Response> {
 	const form = await readForm(c.request);
 	if (!form) return message(c, 400, "Something went wrong", BAD_FORM);
-	const { input, errors } = readScore(form, today(), benchmark.chart);
+	const { input, errors } = readScore(form, today(), { measure: benchmark.measure, extras: extraSlots(benchmark.extras) });
 	if (Object.keys(errors).length > 0) {
 		return showBenchmark(c, benchmark, { scoreInput: input, scoreErrors: errors, status: 422 });
 	}
@@ -918,10 +871,16 @@ async function benchmarkRoutes(c: Ctx, segments: string[]): Promise<Response> {
 			new_category: "",
 			url: benchmark.url,
 			task_count: benchmark.task_count ? String(benchmark.task_count) : "",
-			metric: benchmark.metric === "Score" ? "" : benchmark.metric,
+			metric: benchmark.metric === MEASURES[benchmark.measure].name ? "" : benchmark.metric,
 			description: benchmark.description,
+			measure: benchmark.measure,
+			// The usual unit is not repeated, so that picking another kind of result brings its own.
+			unit: benchmark.unit === MEASURES[benchmark.measure].unit ? "" : benchmark.unit,
+			better: benchmark.better,
+			extras: extraSlots(benchmark.extras),
 			chart: benchmark.chart,
-			x_label: benchmark.x_label,
+			method: benchmark.method,
+			timing: benchmark.timing,
 		};
 		return formPage(c, "edit", `/b/${slug}/edit`, input, {}, `/b/${slug}`);
 	}
@@ -1151,11 +1110,7 @@ async function route(c: Ctx): Promise<Response> {
 		}
 		if (first === "new") {
 			if (method === "POST") return createAction(c);
-			return (
-				mustPost(c) ??
-				(c.user ? await postingLimit(c, c.user) : null) ??
-				formPage(c, "new", "/new", EMPTY_BENCHMARK, {}, "/")
-			);
+			return (await mustPost(c)) ?? formPage(c, "new", "/new", EMPTY_BENCHMARK, {}, "/");
 		}
 		if (first === "subscribe") {
 			if (method === "POST") return subscribeAction(c);

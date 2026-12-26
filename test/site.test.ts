@@ -422,7 +422,7 @@ describe("posting a benchmark", () => {
 		expect(text).toContain("Post your benchmark");
 		expect(text).toContain('value="Part-145 Regulation Q&amp;A"');
 		expect(text).toContain('value="regulations" checked');
-		expect(text).toContain('name="score_1" inputmode="decimal" maxlength="9" value="87.5"');
+		expect(text).toContain('name="score_1" inputmode="decimal" maxlength="19" value="87.5"');
 		expect(text).toMatch(/name="test_date" type="date" required[^>]* value="2025-06-01"/);
 		expect(text).not.toContain("fixing below");
 		expect(await count("benchmarks")).toBe(0);
@@ -464,16 +464,16 @@ describe("posting a benchmark", () => {
 		const cookie = await signIn("author");
 		const empty = await (await get("/new", cookie)).text();
 		expect(empty).toContain("Still to fill in:");
-		// Six things are always needed; the seventh marker belongs to the dot graph's second number.
-		expect(empty.match(/class="need"/g)).toHaveLength(7); // name, sentence, category, link, results, test date
+		expect(empty.match(/class="need"/g)).toHaveLength(5); // name, sentence, category, results, test date
 		expect(empty).toContain('<a class="todo-date" href="#f-test_date">Test date</a>');
 
 		const response = await post("/new", { ...GOOD, summary: "", url: "", model_1: "", score_1: "" }, cookie);
 		expect(response.status).toBe(422);
 		const text = await response.text();
-		expect(text).toContain("3 things need fixing below.");
+		// The link is optional, so leaving it out is not one of them.
+		expect(text).toContain("2 things need fixing below.");
 		expect(text).toContain('<li><a href="#f-summary">');
-		expect(text).toContain('<li><a href="#f-url">');
+		expect(text).not.toContain('<li><a href="#f-url">');
 		expect(text).toContain('<li><a href="#g-results">');
 		expect(text).not.toContain('<li><a href="#f-name">');
 		expect(await count("benchmarks")).toBe(0);
@@ -514,7 +514,7 @@ describe("posting a benchmark", () => {
 		expect(text).toContain("Name the AI model that was tested.");
 		expect(text).toContain("Enter the score as a number from 0 to 100");
 		expect(text).toContain('name="model_1" maxlength="80" value="Model A"');
-		expect(text).toContain('name="score_3" inputmode="decimal" maxlength="9" value="140"');
+		expect(text).toContain('name="score_3" inputmode="decimal" maxlength="19" value="140"');
 		expect(await count("benchmarks")).toBe(0);
 		expect(await count("scores")).toBe(0);
 	});
@@ -525,7 +525,7 @@ describe("posting a benchmark", () => {
 		expect(response.status).toBe(422);
 		const text = await response.text();
 		expect(text).toContain("One thing needs fixing below.");
-		expect(text).toContain("Add at least one result: an AI model and its score.");
+		expect(text).toContain("Add at least one result: an AI model and what it got.");
 		expect(await count("benchmarks")).toBe(0);
 	});
 
@@ -748,22 +748,29 @@ describe("results", () => {
 	});
 });
 
-describe("dot graphs", () => {
-	const DOTS = {
-		chart: "dots",
-		x_label: "Cost per task ($)",
-		model_1: "Model A",
-		score_1: "87,5",
-		x_1: "0,9",
-		model_2: "Model B",
-		score_2: "81",
-		x_2: "0.35",
-		model_3: "Model C",
-		score_3: "74",
-		x_3: "0.12",
-	};
+/** Typed on the form: three models with a score and one extra number, drawn as dots. */
+const DOTS = {
+	chart: "dots",
+	extra1_name: "Cost per task",
+	extra1_unit: "$",
+	model_1: "Model A",
+	score_1: "87,5",
+	extra1_1: "0,9",
+	model_2: "Model B",
+	score_2: "81",
+	extra1_2: "0.35",
+	model_3: "Model C",
+	score_3: "74",
+	extra1_3: "0.12",
+};
 
-	it("draws each result as a dot, placed by its score and its second number", async () => {
+/** The details of a post without its results, as the edit form sends them. */
+function detailsOf(fields: Record<string, string>): Record<string, string> {
+	return Object.fromEntries(Object.entries(fields).filter(([key]) => !/_\d+$/.test(key) && key !== "rows" && key !== "test_date"));
+}
+
+describe("dot graphs", () => {
+	it("draws each result as a dot, placed by its score and its extra number", async () => {
 		const cookie = await signIn("author");
 		const path = await postBenchmark(cookie, DOTS);
 		const page = await (await get(path)).text();
@@ -773,13 +780,11 @@ describe("dot graphs", () => {
 		expect(page).toContain('<span class="dot px35 py81">2</span>');
 		expect(page).toContain('<span class="dot px12 py74">3</span>');
 		expect(page).toContain("Cost per task ($) →");
-		expect(page).toContain("Graph: score against <b>Cost per task ($)</b>");
-		expect(page).toContain("Cost per task ($): <b>0.9</b>");
+		expect(page).toContain("Graph: score against <b>Cost per task</b>");
+		expect(page).toContain("<span>Cost per task</span><b>$0.9</b>");
 		const feed = await (await get("/")).text();
 		expect(feed).toContain('class="plot"');
 		expect(feed).toContain('<span class="legend">');
-		const stored = await env.DB.prepare("SELECT model, x_value FROM scores ORDER BY score DESC").all<{ model: string; x_value: number }>();
-		expect(stored.results.map((row) => row.x_value)).toEqual([0.9, 0.35, 0.12]);
 	});
 
 	it("shows the dot graph on the check page before anything is saved", async () => {
@@ -790,60 +795,51 @@ describe("dot graphs", () => {
 		expect(text).toContain("Check your post");
 		expect(text).toContain('<span class="dot dot-best px90 py88">1</span>');
 		expect(text).toContain('<input type="hidden" name="chart" value="dots">');
-		expect(text).toContain('<input type="hidden" name="x_1" value="0.9">');
+		expect(text).toContain('<input type="hidden" name="extra1_1" value="0.9">');
 		expect(await count("benchmarks")).toBe(0);
 	});
 
-	it("asks for the name of the second number and for a second number on every row", async () => {
+	it("needs a named extra number, and its value for at least one model", async () => {
 		const cookie = await signIn("author");
-		const unnamed = await post("/new", { ...GOOD, ...DOTS, x_label: "", confirm: "1" }, cookie);
+		const unnamed = await post("/new", { ...GOOD, ...DOTS, extra1_name: "", confirm: "1" }, cookie);
 		expect(unnamed.status).toBe(422);
-		expect(await unnamed.text()).toContain("Say what the second number is");
-		const missing = await post("/new", { ...GOOD, ...DOTS, x_2: "", confirm: "1" }, cookie);
-		expect(missing.status).toBe(422);
-		expect(await missing.text()).toContain("Add the second number for this model.");
-		const odd = await post("/new", { ...GOOD, ...DOTS, x_3: "$0.12", confirm: "1" }, cookie);
-		expect(odd.status).toBe(422);
-		expect(await odd.text()).toContain("Enter the second number plainly");
+		expect(await unnamed.text()).toContain("A dot graph needs an extra number to go along the bottom.");
+		const empty = await post("/new", { ...GOOD, ...DOTS, extra1_1: "", extra1_2: "", extra1_3: "", confirm: "1" }, cookie);
+		expect(empty.status).toBe(422);
+		expect(await empty.text()).toContain("The dot graph needs “Cost per task” for at least one model.");
 		expect(await count("benchmarks")).toBe(0);
 	});
 
-	it("keeps bars as they were, and drops a second number typed on a bar post", async () => {
+	it("lists a result without that number, but does not draw it", async () => {
 		const cookie = await signIn("author");
-		const path = await postBenchmark(cookie, { x_label: "Cost", x_1: "3" });
+		const path = await postBenchmark(cookie, { ...DOTS, extra1_2: "" });
 		const page = await (await get(path)).text();
-		expect(page).not.toContain('class="plot');
-		expect(page).not.toContain("Graph: score against");
-		const row = await env.DB.prepare("SELECT x_value FROM scores").first<{ x_value: number | null }>();
-		expect(row?.x_value).toBeNull();
-		const post_ = await env.DB.prepare("SELECT chart, x_label FROM benchmarks").first<{ chart: string; x_label: string }>();
-		expect(post_).toEqual({ chart: "bars", x_label: "" });
+		expect(page).toContain("Not on the graph: no Cost per task");
+		expect(page).toContain('<span class="dot px12 py74">3</span>');
+		expect(page).not.toContain("py81");
 	});
 
-	it("needs the second number when a result is added to a dot post", async () => {
-		const cookie = await signIn("author");
-		const path = await postBenchmark(cookie, DOTS);
-		const without = await post(`${path}/results`, { model: "Model D", score: "60", run_date: "2025-06-02" }, cookie);
-		expect(without.status).toBe(422);
-		expect(await without.text()).toContain("Add the second number for this model.");
-		const withIt = await post(`${path}/results`, { model: "Model D", score: "60", x_value: "0.5", run_date: "2025-06-02" }, cookie);
-		expect(withIt.status).toBe(303);
-		expect(await (await get(path)).text()).toContain('<span class="dot px50 py60">4</span>');
-	});
-
-	it("can be switched on later: results without a second number stay listed but are not drawn", async () => {
+	it("can be switched on later: bars are shown until a result has the number", async () => {
 		const cookie = await signIn("author");
 		const path = await postBenchmark(cookie);
-		const { rows: _rows, model_1: _m, score_1: _s, test_date: _d, ...details } = GOOD;
-		const saved = await post(`${path}/edit`, { ...details, chart: "dots", x_label: "Seconds per task" }, cookie);
+		const saved = await post(`${path}/edit`, { ...detailsOf(GOOD), chart: "dots", extra1_name: "Time per task" }, cookie);
 		expect(saved.status).toBe(303);
 		const page = await (await get(path)).text();
-		expect(page).toContain("Not on the graph: no second number");
+		expect(page).toContain("Not on the graph: no Time per task");
 		expect(page).not.toContain('class="plot');
-		await post(`${path}/results`, { model: "Model D", score: "60", x_value: "30", run_date: "2025-06-02" }, cookie);
+		await post(`${path}/results`, { model: "Model D", score: "60", extra1: "30", run_date: "2025-06-02" }, cookie);
 		const after = await (await get(path)).text();
 		expect(after).toContain('class="plot plot-full"');
 		expect(after).toContain('<span class="dot px75 py60">2</span>');
+	});
+
+	it("fits the scale up the side to results that are not scores", async () => {
+		const cookie = await signIn("author");
+		const path = await postBenchmark(cookie, { ...DOTS, measure: "time", score_1: "250", score_2: "400", score_3: "900" });
+		const page = await (await get(path)).text();
+		expect(page).toContain('class="plot plot-wide plot-full"');
+		expect(page).toContain("Time (s) ↑ lower is better");
+		expect(page).toContain('<span class="dot dot-best px90 py25">1</span>');
 	});
 
 	it("chooses a scale that fits the numbers", () => {
@@ -861,6 +857,225 @@ describe("dot graphs", () => {
 		expect(huge.every((at, i) => i === 0 || at - (huge[i - 1] ?? 0) >= 15)).toBe(true);
 		expect(scaleFor([0]).place(0)).toBe(0);
 		expect(scaleFor([250000, 1200000]).ticks.map((tick) => tick.label)).toEqual(["0", "500k", "1M", "1.5M", "2M"]);
+	});
+});
+
+describe("measuring something other than a score", () => {
+	const TIMES = {
+		measure: "time",
+		metric: "",
+		model_1: "Slow model",
+		score_1: "120",
+		model_2: "Quick model",
+		score_2: "12,5",
+		model_3: "Middle model",
+		score_3: "60",
+	};
+
+	it("ranks a time with the lowest first, in seconds unless another unit is given", async () => {
+		const cookie = await signIn("author");
+		const path = await postBenchmark(cookie, TIMES);
+		const page = await (await get(path)).text();
+		const order = ["Quick model", "Middle model", "Slow model"].map((name) => page.indexOf(`<span class="result-name">${name}`));
+		expect(order.every((at, i) => at > 0 && (i === 0 || at > (order[i - 1] ?? 0)))).toBe(true);
+		expect(page).toContain("Time · lower is better");
+		expect(page).toContain('<span class="result-val">12.5 s</span>');
+		expect(page).toContain("<b>12.5 s</b><span>Best result</span>");
+		// The longest bar is the largest number, so lengths can be compared by eye.
+		expect(page).toContain('class="bar-fill w100"');
+		expect(page).toContain('class="bar-fill w50"');
+		expect(page).toContain('class="bar-fill w10"');
+		const feed = await (await get("/")).text();
+		expect(feed.indexOf("Quick model")).toBeLessThan(feed.indexOf("Slow model"));
+		expect(feed).toContain('<span class="bar-val">12.5 s</span>');
+		const minutes = await postBenchmark(cookie, { ...TIMES, unit: "min" });
+		expect(await (await get(minutes)).text()).toContain('<span class="result-val">12.5 min</span>');
+	});
+
+	it("shows the same order and units on the check page", async () => {
+		const cookie = await signIn("author");
+		const text = await (await post("/new", { ...GOOD, ...TIMES, measure: "cost" }, cookie)).text();
+		expect(text).toContain("Check your post");
+		expect(text.indexOf("Quick model")).toBeLessThan(text.indexOf("Slow model"));
+		expect(text).toContain('<span class="result-val">$12.5</span>');
+		expect(text).toContain('<input type="hidden" name="measure" value="cost">');
+	});
+
+	it("takes numbers above 100, and asks which way is better only for something else", async () => {
+		const cookie = await signIn("author");
+		const money = { measure: "other", unit: "$", metric: "Money left", model_1: "Poor", score_1: "500", model_2: "Rich", score_2: "16484.21" };
+		const page = await (await get(await postBenchmark(cookie, money))).text();
+		expect(page).toContain('<span class="result-val">$16,484.21</span>');
+		expect(page.indexOf('result-name">Rich')).toBeLessThan(page.indexOf('result-name">Poor'));
+		const lower = await (await get(await postBenchmark(cookie, { ...money, better: "lower" }))).text();
+		expect(lower.indexOf('result-name">Poor')).toBeLessThan(lower.indexOf('result-name">Rich'));
+		// A time cannot be declared better when it is longer.
+		await postBenchmark(cookie, { ...TIMES, better: "higher" });
+		const stored = await env.DB.prepare("SELECT better FROM benchmarks ORDER BY id DESC LIMIT 1").first<{ better: string }>();
+		expect(stored?.better).toBe("lower");
+	});
+
+	it("refuses numbers it could misread, and still holds a score to 0 to 100", async () => {
+		const cookie = await signIn("author");
+		for (const score_1 of ["1,200", "12 s", "-3", "fast"]) {
+			const response = await post("/new", { ...GOOD, ...TIMES, score_1, confirm: "1" }, cookie);
+			expect(response.status).toBe(422);
+			expect(await response.text()).toContain("Enter the result as a plain number");
+		}
+		const score = await post("/new", { ...GOOD, score_1: "120", confirm: "1" }, cookie);
+		expect(score.status).toBe(422);
+		expect(await count("benchmarks")).toBe(0);
+	});
+
+	it("keeps times and costs out of the model scores", async () => {
+		const cookie = await signIn("author");
+		await postBenchmark(cookie, TIMES);
+		expect(await (await get("/models")).text()).toContain("No results have been posted yet");
+		await postBenchmark(cookie, { model_1: "Quick model", score_1: "80" });
+		const page = await (await get("/models")).text();
+		expect(page).toContain("Quick model");
+		expect(page).not.toContain("Slow model");
+		expect(page).toContain("<b>80</b><span>Total</span>");
+		expect(page).toContain("Based on 1 benchmark from 1 developer");
+	});
+
+	it("can be changed later, but not to a score when results are above 100", async () => {
+		const cookie = await signIn("author");
+		const path = await postBenchmark(cookie, TIMES);
+		const refused = await post(`${path}/edit`, { ...detailsOf(GOOD), measure: "score" }, cookie);
+		expect(refused.status).toBe(422);
+		expect(await refused.text()).toContain("Some results on this post are above 100");
+		expect((await post(`${path}/edit`, { ...detailsOf(GOOD), metric: "", measure: "cost" }, cookie)).status).toBe(303);
+		const page = await (await get(path)).text();
+		expect(page).toContain("Cost · lower is better");
+		expect(page).toContain('<span class="result-val">$12.5</span>');
+	});
+});
+
+describe("the optional extras of a post", () => {
+	it("needs none of them: name, sentence, category, one result and a test date are enough", async () => {
+		const cookie = await signIn("author");
+		const { name, summary, category, model_1, score_1, test_date } = GOOD;
+		const response = await post("/new", { name, summary, category, model_1, score_1, test_date, confirm: "1" }, cookie);
+		expect(response.status).toBe(303);
+		const page = await (await get("/b/part-145-regulation-q-a")).text();
+		expect(page).toContain("The author gave no link to the benchmark itself.");
+		expect(page).not.toContain("Open the benchmark");
+		expect(await (await get("/")).text()).not.toContain("Open benchmark");
+		const form = await (await get("/new", cookie)).text();
+		expect(form).toContain('Link to the benchmark <span class="opt">optional</span>');
+		expect(form).toContain('Main result <span class="opt">optional</span>');
+		expect(form).toContain('Extra numbers <span class="opt">optional</span>');
+		expect(form).not.toContain("todo-url");
+	});
+
+	it("shows up to four extra numbers with their units, and a dash where one is missing", async () => {
+		const cookie = await signIn("author");
+		const path = await postBenchmark(cookie, {
+			extra1_name: "Time per task",
+			extra2_name: "Cost per task",
+			extra3_name: "Same answer when repeated",
+			extra4_name: "Words read",
+			extra1_1: "29.4",
+			extra2_1: "0,13",
+			extra4_1: "11017",
+		});
+		const page = await (await get(path)).text();
+		expect(page).toContain('class="extras extras-4"');
+		// The ready-made ones bring their usual unit.
+		expect(page).toContain("<span>Time per task</span><b>29.4 s</b>");
+		expect(page).toContain("<span>Cost per task</span><b>$0.13</b>");
+		expect(page).toContain("<span>Same answer when repeated</span><b>–</b>");
+		expect(page).toContain("<span>Words read</span><b>11,017</b>");
+		const odd = await post(`${path}/results`, { model: "B", score: "5", extra2: "$1", run_date: "2025-06-02" }, cookie);
+		expect(odd.status).toBe(422);
+		expect(await odd.text()).toContain("Enter “Cost per task” as a plain number");
+	});
+
+	it("drops numbers typed for a slot without a name, and removes them when a name is emptied", async () => {
+		const cookie = await signIn("author");
+		const path = await postBenchmark(cookie, { extra1_name: "Time per task", extra2_name: "Cost per task", extra1_1: "5", extra2_1: "0.2", extra3_1: "9" });
+		const values = async () => (await env.DB.prepare("SELECT extras FROM scores").first<{ extras: string }>())?.extras;
+		expect(JSON.parse((await values()) ?? "")).toEqual({ "1": 5, "2": 0.2 });
+		await post(`${path}/edit`, { ...detailsOf(GOOD), extra2_name: "Price", extra2_unit: "$" }, cookie);
+		expect(JSON.parse((await values()) ?? "")).toEqual({ "2": 0.2 });
+		const page = await (await get(path)).text();
+		expect(page).toContain("<span>Price</span><b>$0.2</b>");
+		expect(page).not.toContain("Time per task");
+	});
+
+	it("shows the setting and the runs behind a result", async () => {
+		const cookie = await signIn("author");
+		const path = await postBenchmark(cookie, {
+			model_1: "Model A", score_1: "89.7", setting_1: "high thinking", runs_1: "3", low_1: "84,6", high_1: "92.3",
+			model_2: "Model A", score_2: "80", setting_2: "low thinking",
+		});
+		const page = await (await get(path)).text();
+		expect(page).toContain('Model A <span class="result-setting">high thinking</span>');
+		expect(page).toContain("3 runs, from 84.6 to 92.3");
+		expect(page).toContain('<span class="bar-end px85"></span><span class="bar-end px92"></span>');
+		// In the feed the setting tells the two results of one model apart.
+		const feed = await (await get("/")).text();
+		expect(feed).toContain("Model A · high thinking");
+		expect(feed).toContain("Model A · low thinking");
+		// Where every model is there once, the feed keeps the names short.
+		await postBenchmark(cookie, { model_1: "Model Q", setting_1: "medium thinking", runs_1: "3", low_1: "87.5", high_1: "87.5" });
+		expect(await (await get("/")).text()).not.toContain("Model Q · medium thinking");
+		expect(await (await get("/b/part-145-regulation-q-a-2")).text()).toContain("3 runs, all 87.5");
+	});
+
+	it("checks the runs: whole numbers, both ends or neither, and the result in between", async () => {
+		const cookie = await signIn("author");
+		const attempts: [Record<string, string>, string][] = [
+			[{ runs_1: "2.5" }, "whole number"],
+			[{ low_1: "80" }, "Give both the lowest and the highest result"],
+			[{ low_1: "90", high_1: "95" }, "should lie between"],
+			[{ low_1: "80", high_1: "101" }, "as plain numbers"],
+		];
+		for (const [fields, problem] of attempts) {
+			const response = await post("/new", { ...GOOD, ...fields, confirm: "1" }, cookie);
+			expect(response.status).toBe(422);
+			expect(await response.text()).toContain(problem);
+		}
+		expect(await count("benchmarks")).toBe(0);
+	});
+
+	it("says how the test was run and what was timed", async () => {
+		const cookie = await signIn("author");
+		const path = await postBenchmark(cookie, { method: "Database with embeddings", timing: "One task, one at a time" });
+		const page = await (await get(path)).text();
+		expect(page).toContain("<dt>How it was run</dt><dd>Database with embeddings</dd>");
+		expect(page).toContain("<dt>What was timed</dt><dd>One task, one at a time</dd>");
+		expect(await (await get(await postBenchmark(cookie))).text()).not.toContain("How it was run");
+	});
+
+	it("keeps everything on the way back from the check page, and on the edit form", async () => {
+		const cookie = await signIn("author");
+		const typed = {
+			...GOOD, measure: "other", unit: "points", better: "lower", extra1_name: "Words read", extra1_unit: "k",
+			method: "Agent with tools", timing: "The whole run, one at a time",
+			extra1_1: "11", setting_1: "high thinking", runs_1: "3", low_1: "80", high_1: "90",
+		};
+		const back = await (await post("/new", { ...typed, edit: "1" }, cookie)).text();
+		for (const [name, value] of Object.entries({ unit: "points", extra1_name: "Words read", extra1_unit: "k", method: "Agent with tools",
+			timing: "The whole run, one at a time", extra1_1: "11", setting_1: "high thinking", runs_1: "3", low_1: "80", high_1: "90" })) {
+			expect(back).toMatch(new RegExp(`name="${name}"[^>]*value="${value}"`));
+		}
+		expect(back).toContain('value="other" id="f-measure-other" checked');
+		expect(back).toContain('name="better" value="lower" checked');
+		expect(back).toContain('<span data-extra-label="1">Words read</span>');
+		const path = await postBenchmark(cookie, typed);
+		const edit = await (await get(`${path}/edit`, cookie)).text();
+		expect(edit).toContain('value="other" id="f-measure-other" checked');
+		expect(edit).toMatch(/name="extra1_name"[^>]*value="Words read"/);
+		expect(edit).toMatch(/name="method"[^>]*value="Agent with tools"/);
+	});
+
+	it("shows what people type here as text, never as page code", async () => {
+		const cookie = await signIn("author");
+		const nasty = "<script>x</script>";
+		const path = await postBenchmark(cookie, { extra1_name: nasty, extra1_unit: "<b>", extra1_1: "1", setting_1: nasty, method: nasty, timing: nasty });
+		for (const page of [path, "/", `${path}/edit`]) expect(await (await get(page, cookie)).text()).not.toContain("<script>x");
 	});
 });
 
@@ -1578,6 +1793,16 @@ describe("email updates", () => {
 		expect(linkIn(outbox[0], "/unsubscribe")).not.toBe(linkIn(outbox[1], "/unsubscribe"));
 		expect(message?.headers?.["List-Unsubscribe-Post"]).toBe("List-Unsubscribe=One-Click");
 		expect(message?.headers?.["List-Unsubscribe"]).toBe(`<https://aviobench.com${linkIn(message, "/unsubscribe")}>`);
+	});
+
+	it("ranks and writes a time the way the post does", async () => {
+		await subscribe("ann@example.com");
+		const cookie = await signIn("author");
+		await postBenchmark(cookie, { measure: "time", metric: "", model_1: "Slow", score_1: "120", model_2: "Quick", score_2: "12.5", setting_2: "low thinking" });
+		await run(31 * MINUTE);
+		const message = outbox.at(-1);
+		expect(message?.text).toContain("Best results (Time, lower is better):\n- Quick · low thinking: 12.5 s\n- Slow: 120 s");
+		expect(message?.html).toContain("lower is better");
 	});
 
 	it("holds back a reported post until a moderator keeps it, and never sends a deleted one", async () => {
