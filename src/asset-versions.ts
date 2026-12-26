@@ -1,8 +1,8 @@
 // Written by scripts/stamp-assets.mjs. Do not edit by hand: run `npm run stamp`.
 export const ASSET_VERSIONS = {
-	"/styles.css": "767c2602ea",
+	"/styles.css": "09e498811e",
 	"/feed.js": "ffbc9596a3",
-	"/report.js": "af10da8235",
+	"/person-check.js": "f46a25415b",
 	"/favicon.svg": "43805c231e",
 	"/favicon.ico": "647e998aaf",
 	"/favicon-48.png": "c60c8799ad",

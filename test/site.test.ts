@@ -1,6 +1,8 @@
 import { applyD1Migrations, reset } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import worker from "../src/index";
+import { sendUpdates } from "../src/updates";
 import { scaleFor } from "../src/views";
 
 const BASE = "http://localhost";
@@ -11,6 +13,7 @@ const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 const PERSON_CHECK_ANSWERS: Record<string, object> = {
 	"a-person": { success: true, action: "report", hostname: "localhost" },
 	"not-a-person": { success: false, "error-codes": ["invalid-input-response"] },
+	"a-subscriber": { success: true, action: "subscribe", hostname: "localhost" },
 	"made-for-another-form": { success: true, action: "signup", hostname: "localhost" },
 	"made-on-another-site": { success: true, action: "report", hostname: "evil.example" },
 };
@@ -1099,8 +1102,8 @@ describe("the check that a person is reporting", () => {
 
 		const page = await get(path, other);
 		const text = await page.text();
-		expect(text).toContain('data-person-check data-sitekey="test-site-key"');
-		expect(text).toMatch(/<script src="\/report\.js\?v=[0-9a-f]{10}" defer><\/script>/);
+		expect(text).toContain('data-person-check data-sitekey="test-site-key" data-action="report"');
+		expect(text).toMatch(/<script src="\/person-check\.js\?v=[0-9a-f]{10}" defer><\/script>/);
 		const policy = page.headers.get("Content-Security-Policy") ?? "";
 		expect(policy).toContain("script-src 'self' https://challenges.cloudflare.com;");
 		expect(policy).toContain("frame-src https://challenges.cloudflare.com;");
@@ -1425,5 +1428,263 @@ describe("sign-in", () => {
 	it("only ever sends people back to a page on this site", async () => {
 		const response = await post("/auth/dev", { as: "author", next: "//evil.example/x" });
 		expect(response.headers.get("Location")).toBe("/");
+	});
+});
+
+describe("email updates", () => {
+	const MINUTE = 60 * 1000;
+	const DAY = 24 * 60 * MINUTE;
+
+	interface Sent {
+		to: string;
+		subject: string;
+		html: string;
+		text: string;
+		headers?: Record<string, string>;
+	}
+	let outbox: Sent[] = [];
+	/** Addresses the mail service refuses, with the code it gives. "*" refuses everything. */
+	let refused: Record<string, string> = {};
+	let mailEnv: Env;
+
+	beforeEach(() => {
+		outbox = [];
+		refused = {};
+		mailEnv = {
+			...env,
+			EMAIL: {
+				async send(message: Sent) {
+					const code = refused["*"] ?? refused[message.to];
+					if (code) throw Object.assign(new Error("refused"), { code });
+					outbox.push(message);
+					return { messageId: "test" };
+				},
+			},
+		} as unknown as Env;
+	});
+
+	function signUp(email: string, answer = "a-subscriber"): Promise<Response> {
+		const fields: Record<string, string> = { email };
+		if (answer) fields["cf-turnstile-response"] = answer;
+		const request = new Request(`${BASE}/subscribe`, {
+			method: "POST",
+			headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: BASE },
+			body: new URLSearchParams(fields).toString(),
+		});
+		return worker.fetch(request as Parameters<typeof worker.fetch>[0], mailEnv);
+	}
+
+	function linkIn(message: Sent | undefined, path: string): string {
+		const link = message?.text.match(new RegExp(`https?://[^/]+(${path}\\?key=[0-9a-f]{48})\\b`))?.[1];
+		if (!link) throw new Error(`no ${path} link in the email`);
+		return link;
+	}
+
+	/** Signs up and presses the button in the email. */
+	async function subscribe(email: string): Promise<void> {
+		await signUp(email);
+		const confirmed = await post(linkIn(outbox.pop(), "/subscribe/confirm"), {});
+		expect(await confirmed.text()).toContain("You are subscribed");
+	}
+
+	/** What the site does every five minutes, as if this much time had passed. */
+	const run = (later: number) => sendUpdates(mailEnv, "https://aviobench.com", Date.now() + later);
+
+	async function subscribers(): Promise<{ email: string; confirmed_at: string | null }[]> {
+		return (await env.DB.prepare("SELECT email, confirmed_at FROM subscribers ORDER BY id").all<{ email: string; confirmed_at: string | null }>()).results;
+	}
+
+	it("takes an address from the feed, checks for a person, and sends one email to confirm it", async () => {
+		expect(await (await get("/")).text()).toContain('<form method="post" action="/subscribe" class="rail-form">');
+
+		// The form next to the feed has no check, so the visitor is shown it with the address kept.
+		const check = await signUp(" Reader@Example.com ", "");
+		const text = await check.text();
+		expect(text).toContain('value="reader@example.com"');
+		expect(text).toContain("data-send-when-passed");
+		expect(check.headers.get("Content-Security-Policy")).toContain("frame-src https://challenges.cloudflare.com;");
+		// An answer made for the report button does not count here.
+		expect((await signUp("reader@example.com", "a-person")).status).toBe(403);
+		expect(await subscribers()).toEqual([]);
+		expect(outbox).toHaveLength(0);
+
+		const sent = await signUp("reader@example.com");
+		expect(sent.status).toBe(303);
+		expect(sent.headers.get("Location")).toBe("/subscribe?done=sent");
+		expect(outbox.map((m) => m.to)).toEqual(["reader@example.com"]);
+
+		// Opening the link changes nothing: mail scanners do that by themselves. The button does.
+		const link = linkIn(outbox[0], "/subscribe/confirm");
+		expect(await (await get(link)).text()).toContain("Yes, send me updates");
+		expect((await subscribers())[0]?.confirmed_at).toBeNull();
+		await post(link, {});
+		expect((await subscribers())[0]?.confirmed_at).not.toBeNull();
+	});
+
+	it("refuses anything that is not a plain email address", async () => {
+		for (const email of ["", "reader", "a@b", "Reader <reader@example.com>", "a@example.com,b@example.com", "a b@example.com"]) {
+			expect((await signUp(email)).status, email).toBe(422);
+		}
+		expect(outbox).toHaveLength(0);
+	});
+
+	it("cannot be used to flood somebody's inbox, or to find out who is on the list", async () => {
+		await signUp("reader@example.com");
+		const again = await signUp("reader@example.com");
+		expect(again.headers.get("Location")).toBe("/subscribe?done=sent");
+		expect(outbox).toHaveLength(1);
+
+		// Later tries send the link again, three times at most.
+		for (let i = 0; i < 5; i++) {
+			await env.DB.prepare("UPDATE subscribers SET link_sent_at = '2020-01-01T00:00:00Z'").run();
+			await signUp("reader@example.com");
+		}
+		expect(outbox).toHaveLength(3);
+
+		await post(linkIn(outbox[0], "/subscribe/confirm"), {});
+		const known = await signUp("reader@example.com");
+		expect(known.headers.get("Location")).toBe("/subscribe?done=sent");
+		expect(outbox).toHaveLength(3);
+	});
+
+	it("says so when the first email cannot be sent, and lets the visitor try again", async () => {
+		refused = { "*": "E_DAILY_LIMIT_EXCEEDED" };
+		expect((await signUp("reader@example.com")).status).toBe(503);
+		refused = {};
+		expect((await signUp("reader@example.com")).status).toBe(303);
+		expect(outbox).toHaveLength(1);
+	});
+
+	it("tells confirmed subscribers about a new benchmark, once, half an hour after it is posted", async () => {
+		await subscribe("one@example.com");
+		await subscribe("two@example.com");
+		await signUp("never-confirmed@example.com");
+		outbox = [];
+		const path = await postBenchmark(await signIn("author"), { name: "Snag <b>desk</b>", model_2: "Model B", score_2: "91" });
+
+		await run(20 * MINUTE);
+		expect(outbox).toHaveLength(0);
+		await run(31 * MINUTE);
+		await run(36 * MINUTE);
+		expect(outbox.map((m) => m.to)).toEqual(["one@example.com", "two@example.com"]);
+
+		const [message] = outbox;
+		expect(message?.subject).toBe("New benchmark: Snag <b>desk</b>");
+		expect(message?.html).toContain("Snag &lt;b&gt;desk&lt;/b&gt;");
+		expect(message?.html).not.toContain("<b>desk</b>");
+		expect(message?.text).toContain(`https://aviobench.com${path}`);
+		expect(message?.text).toMatch(/- Model B: 91\n- Model A: 87\.5/);
+		// Each person has their own link to stop the emails.
+		expect(linkIn(outbox[0], "/unsubscribe")).not.toBe(linkIn(outbox[1], "/unsubscribe"));
+		expect(message?.headers?.["List-Unsubscribe-Post"]).toBe("List-Unsubscribe=One-Click");
+		expect(message?.headers?.["List-Unsubscribe"]).toBe(`<https://aviobench.com${linkIn(message, "/unsubscribe")}>`);
+	});
+
+	it("holds back a reported post until a moderator keeps it, and never sends a deleted one", async () => {
+		await subscribe("reader@example.com");
+		const author = await signIn("author");
+		const kept = await postBenchmark(author, { name: "Kept" });
+		const spam = await postBenchmark(author, { name: "Spam" });
+		const other = await signIn("other");
+		await report(kept, other);
+		await report(spam, other);
+		await run(31 * MINUTE);
+		expect(outbox).toHaveLength(0);
+
+		const owner = await signIn("owner");
+		const row = await env.DB.prepare("SELECT id FROM benchmarks WHERE name = 'Kept'").first<{ id: number }>();
+		await post(`/moderation/keep/${row?.id}`, {}, owner);
+		await post(`${spam}/delete`, {}, owner);
+		await run(36 * MINUTE);
+		expect(outbox.map((m) => m.subject)).toEqual(["New benchmark: Kept"]);
+	});
+
+	it("gathers new results on a benchmark into one email a day, and is silent about other edits", async () => {
+		await subscribe("reader@example.com");
+		const author = await signIn("author");
+		const path = await postBenchmark(author);
+		await run(31 * MINUTE);
+		outbox = [];
+
+		await post(`${path}/edit`, { ...GOOD, summary: "A corrected sentence." }, author);
+		await run(2 * DAY);
+		expect(outbox).toHaveLength(0);
+
+		await addResult(author, path, "Model B", "64");
+		await addResult(author, path, "Model C", "93");
+		const at = (time: number) => `${new Date(time).toISOString().slice(0, 19)}Z`;
+		const added = at(Date.now() + 2 * 60 * MINUTE);
+		await env.DB.batch([
+			env.DB.prepare("UPDATE scores SET created_at = ?1 WHERE model <> 'Model A'").bind(added),
+			env.DB.prepare("UPDATE benchmarks SET updated_at = ?1").bind(added),
+		]);
+		// Not within a day of the last email about this benchmark, nor while results are still coming in.
+		await run(3 * 60 * MINUTE);
+		await run(2 * 60 * MINUTE + 10 * MINUTE);
+		expect(outbox).toHaveLength(0);
+
+		await run(DAY + 60 * MINUTE);
+		await run(3 * DAY);
+		expect(outbox.map((m) => m.subject)).toEqual([`New results: ${GOOD.name}`]);
+		expect(outbox[0]?.text).toContain("added 2 new results");
+		expect(outbox[0]?.text).toMatch(/- Model C: 93\n- Model B: 64/);
+		expect(outbox[0]?.text).not.toContain("Model A");
+	});
+
+	it("carries on where it stopped when the mail service says wait, without sending anyone two", async () => {
+		for (const name of ["one", "two", "three", "four"]) await subscribe(`${name}@example.com`);
+		await postBenchmark(await signIn("author"));
+		// The second mailbox is gone for good, and the third time the daily limit is reached.
+		refused = { "two@example.com": "E_RECIPIENT_SUPPRESSED", "three@example.com": "E_DAILY_LIMIT_EXCEEDED" };
+		await run(31 * MINUTE);
+		expect(outbox.map((m) => m.to)).toEqual(["one@example.com"]);
+		expect((await subscribers()).map((s) => s.email)).not.toContain("two@example.com");
+
+		refused = {};
+		await run(36 * MINUTE);
+		await run(41 * MINUTE);
+		expect(outbox.map((m) => m.to)).toEqual(["one@example.com", "three@example.com", "four@example.com"]);
+	});
+
+	it("sends each person one email even when two runs overlap", async () => {
+		for (const name of ["one", "two", "three"]) await subscribe(`${name}@example.com`);
+		await postBenchmark(await signIn("author"));
+		await Promise.all([run(31 * MINUTE), run(31 * MINUTE)]);
+		await run(36 * MINUTE);
+		expect(outbox.map((m) => m.to).sort()).toEqual(["one@example.com", "three@example.com", "two@example.com"]);
+	});
+
+	it("deletes the address on unsubscribing, also from a mail program's own button", async () => {
+		await subscribe("one@example.com");
+		await subscribe("two@example.com");
+		await postBenchmark(await signIn("author"));
+		await run(31 * MINUTE);
+		const first = linkIn(outbox[0], "/unsubscribe");
+
+		// Opening the link only asks.
+		expect(await (await get(first)).text()).toContain("Stop the emails?");
+		expect(await subscribers()).toHaveLength(2);
+		expect(await (await post(first, {})).text()).toContain("You are unsubscribed");
+		expect((await subscribers()).map((s) => s.email)).toEqual(["two@example.com"]);
+
+		// Mail programs send this from their own servers, not from a page of the site.
+		const oneClick = await exports.default.fetch(
+			new Request(BASE + linkIn(outbox[1], "/unsubscribe"), {
+				method: "POST",
+				headers: { "Content-Type": "application/x-www-form-urlencoded" },
+				body: "List-Unsubscribe=One-Click",
+			}),
+		);
+		expect(oneClick.status).toBe(200);
+		expect(await subscribers()).toEqual([]);
+	});
+
+	it("deletes an address that is not confirmed within a week", async () => {
+		await signUp("reader@example.com");
+		await run(6 * DAY);
+		expect(await subscribers()).toHaveLength(1);
+		await run(8 * DAY);
+		expect(await subscribers()).toEqual([]);
+		expect((await get(linkIn(outbox[0], "/subscribe/confirm"))).status).toBe(404);
 	});
 });

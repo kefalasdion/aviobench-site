@@ -2,7 +2,7 @@
 # Switches on the preview sign-in, which only answers on localhost.
 DEV_LOGIN=1
 # The secret half of the "are you a person?" check on "Report as spam"
-# (Cloudflare Turnstile). Without it, reports are refused.
+# and the email sign-up (Cloudflare Turnstile). Without it, both are refused.
 # TURNSTILE_SECRET=
 # Optional: the name the preview shows for the site owner.
 # DEV_OWNER_LOGIN=your-github-username

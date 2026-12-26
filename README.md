@@ -4,7 +4,8 @@ The code of [aviobench.com](https://aviobench.com): a public feed where aviation
 developers post their AI benchmarks and the results. One Cloudflare Worker renders
 every page; the data is in one D1 database. Two small scripts run in the visitor's
 browser: `public/feed.js` loads older posts into the feed as the reader scrolls, and
-`public/report.js` shows the "are you a person?" check when someone reports a post.
+`public/person-check.js` shows the "are you a person?" check when someone reports a
+post or signs up for email updates.
 Everything else works without scripts.
 
 AvioBench is an independent project maintained by the community. It is not owned by
@@ -70,11 +71,31 @@ any company. The pages say so.
   30 benchmarks per account, 200 results per benchmark, 20 reports a day.
 - "Report as spam" asks Cloudflare Turnstile to confirm that a person is sending
   the report. The check is fetched only when the report box is opened
-  (`public/report.js`), and that one page alone may load Cloudflare's script and
+  (`public/person-check.js`), and only the pages with a check may load Cloudflare's script and
   frame. The Worker then asks Cloudflare whether the answer is real, made for this
   button and made on this site; anything else is refused. Settings:
   `TURNSTILE_SITE_KEY` and `TURNSTILE_HOSTNAMES` in `wrangler.jsonc`, the secret
   `TURNSTILE_SECRET` in `.dev.vars` locally and as a Worker secret on the real site.
+- **Email updates** (`src/updates.ts`, the emails themselves in `src/emails.ts`).
+  Anyone can leave an email address on the feed or on `/subscribe`; no account is
+  needed. Nothing is sent until the button in a first email has been pressed.
+  Subscribers then get one email when a benchmark is posted and one when a
+  benchmark gets new results. Changing the text of a post, or removing a result,
+  sends nothing.
+  - The site looks for news every five minutes (`triggers` in `wrangler.jsonc`). A
+    new post is sent once it is 30 minutes old, so its author can correct it and
+    spam can be deleted first. A post with an open spam report waits until a
+    moderator keeps it.
+  - New results are gathered: at most one email a day for each benchmark, and not
+    until 30 minutes after the last result was added.
+  - Every email has its own unsubscribe link, also behind the "Unsubscribe" button
+    of mail programs. Unsubscribing deletes the address. So does a mailbox that no
+    longer exists, and a week without confirming.
+  - The sign-up has the same person check as reports, sends at most three emails to
+    an address that is not confirmed, and never says whether an address is known.
+  - Cloudflare Email Sending delivers the emails, from `EMAIL_FROM`; answers go to
+    `CONTACT_EMAIL`. When its daily limit is reached, the rest go out later. It is
+    for notices people asked for: its rules do not allow newsletters or advertising.
 - `/models` builds a score card per AI model from all posts: best result per
   benchmark, averaged per category, and the total is the average of the category
   scores. Model names are matched ignoring capitals, spaces and punctuation.
@@ -135,7 +156,8 @@ file in `public/` changes while the preview runs, and before a deploy (`build` i
 - Text is cleaned of invisible and direction-flipping characters before it is
   stored, and everything shown is escaped (`src/html.ts`). Links may only be
   http or https.
-- Nothing secret is stored by the site: no passwords, no email addresses. Sign-in
+- No passwords are stored by the site. The only private data are the email
+  addresses of people who asked for email updates; they are shown nowhere. Sign-in
   tokens are stored only as a one-way fingerprint. The two GitHub codes live in
   Cloudflare's secret store, never in this folder.
 - Mail from the domain is protected against forgery (SPF, DKIM and a DMARC rule
@@ -144,7 +166,7 @@ file in `public/` changes while the preview runs, and before a deploy (`build` i
 ## Checks
 
 ```bash
-npm test          # 78 behaviour checks, including who may change what
+npm test          # 89 behaviour checks, including who may change what
 npm run typecheck
 ```
 
@@ -166,5 +188,9 @@ Three secrets live only in Cloudflare (`npx wrangler secret put <NAME> --env pro
 - `TURNSTILE_SECRET`: the secret half of the Turnstile widget whose site key is in
   `wrangler.jsonc`.
 
+The domain must be switched on for sending once, before email updates can work:
+`npx wrangler email sending enable aviobench.com`. It adds its own records next to
+the ones for the normal mailbox.
+
 To run a copy of your own, change the name, the routes, the database id, the owner's
-GitHub id, the contact address and the Turnstile site key in `wrangler.jsonc`.
+GitHub id, the contact address, the sender address and the Turnstile site key in `wrangler.jsonc`.

@@ -1,5 +1,6 @@
-// The pages. Plain server-rendered HTML. The only script in the browser is
-// public/feed.js, which loads older posts into the feed as the reader scrolls.
+// The pages. Plain server-rendered HTML. The only scripts in the browser are
+// public/feed.js, which loads older posts into the feed as the reader scrolls, and
+// public/person-check.js, which shows the "are you a person?" check on two forms.
 // Every post is drawn as a picture: a dark "display" panel with the results as bars.
 
 import { asset } from "./assets";
@@ -98,7 +99,7 @@ interface LayoutOptions {
 	body: Html;
 	noindex?: boolean;
 	/** A script from public/ this page uses, by name. Most pages use none. */
-	script?: "feed" | "report";
+	script?: "feed" | "person-check";
 }
 
 export function layout(o: LayoutOptions): Html {
@@ -171,7 +172,7 @@ ${o.body}
 <footer class="foot">
 	<div class="wrap foot-in">
 		<p><b>${SITE_NAME}</b> is an independent project maintained by the community. It is not owned by any company or organisation.</p>
-		<p><a href="/about">About and rules</a> · <a href="/about#privacy">Privacy</a> · <a href="/about#contact">Contact</a></p>
+		<p><a href="/subscribe">Get email updates</a> · <a href="/about">About and rules</a> · <a href="/about#privacy">Privacy</a> · <a href="/about#contact">Contact</a></p>
 	</div>
 </footer>
 </body>
@@ -470,6 +471,7 @@ export function homeBody(data: FeedData, now: Date, firstPage: boolean, viewerId
 					<p class="hero-cta">
 						<a class="btn" href="/new">Post your benchmark</a>
 						<a class="more" href="/models">See model scores</a>
+						<a class="more" href="/subscribe">Get email updates</a>
 					</p>
 				</div>
 				<dl class="plate" aria-label="What is on AvioBench">
@@ -515,6 +517,14 @@ ${hero}
 			<h2 id="rail-models">Top models</h2>
 			${miniModels(data.models)}
 			<p class="rail-link"><a href="/models">All model scores →</a></p>
+		</section>
+		<section class="rail-box" aria-labelledby="rail-updates">
+			<h2 id="rail-updates">Email updates</h2>
+			<form method="post" action="/subscribe" class="rail-form">
+				<label for="f-rail-email">Hear about it when a benchmark is posted or gets new results.</label>
+				<input id="f-rail-email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="you@example.com">
+				<button class="btn btn-small" type="submit">Subscribe</button>
+			</form>
 		</section>
 		<section class="rail-box" aria-labelledby="rail-how">
 			<h2 id="rail-how">Post yours in two minutes</h2>
@@ -618,6 +628,13 @@ function paragraphs(text: string): Html[] {
 			const lines = p.split("\n");
 			return html`<p>${lines.map((line, i) => (i === 0 ? line : html`<br>${line}`))}</p>`;
 		});
+}
+
+/** Where the "are you a person?" check appears in a form. `action` ties an answer to that one form. */
+function personCheckBox(siteKey: string, action: string, what: string): Html {
+	return html`<div class="person-check" data-person-check data-sitekey="${siteKey}" data-action="${action}"></div>
+					<p class="hint" data-person-status role="status"></p>
+					<noscript><p class="hint">${what} needs JavaScript, for a short check that you are a person.</p></noscript>`;
 }
 
 export interface BenchmarkPageOptions {
@@ -726,18 +743,14 @@ export function benchmarkBody(b: Benchmark, scores: Score[], o: BenchmarkPageOpt
 			? null
 			: o.report === "sent"
 				? html`<p class="report hint" id="report">You reported this post. The moderators will look at it.</p>`
-				: html`<details class="confirm report" id="report"${o.reportOpen ? html` open` : null}>
+				: html`<details data-person-box class="confirm report" id="report"${o.reportOpen ? html` open` : null}>
 				<summary>Report as spam</summary>
 				<form method="post" action="/b/${b.slug}/report">
 					<p>This tells the moderators that the post is spam or does not belong on AvioBench.${
 						o.viewerId === null ? " You will be asked to sign in first." : ""
 					}</p>
 					${
-						o.personCheck
-							? html`<div class="person-check" data-person-check data-sitekey="${o.personCheck}"></div>
-					<p class="hint" data-person-status role="status"></p>
-					<noscript><p class="hint">Reporting needs JavaScript, for a short check that you are a person.</p></noscript>`
-							: null
+						o.personCheck ? personCheckBox(o.personCheck, "report", "Reporting") : null
 					}
 					<button class="btn btn-danger btn-small" type="submit">Yes, report it</button>
 				</form>
@@ -1275,6 +1288,11 @@ export function aboutBody(contactEmail: string): Html {
 	link to the evidence, and you can change or delete the post at any time. Your results
 	also count towards the <a href="/models">model scores</a>.</p>
 
+	<h2>Email updates</h2>
+	<p>Anyone can <a href="/subscribe">subscribe with an email address</a>; no account is needed. You get an email when
+	a benchmark is posted, about half an hour later so that its author can still correct it, and when a benchmark
+	gets new results, at most once a day for each benchmark.</p>
+
 	<h2>Rules</h2>
 	<ul>
 		<li>The benchmark must be about aviation.</li>
@@ -1291,12 +1309,17 @@ export function aboutBody(contactEmail: string): Html {
 	<h2 id="privacy">Privacy</h2>
 	<p>When you sign in, AvioBench receives from GitHub your public username, your public display name and your
 	account number, and stores them so your posts can be shown under your name. Your public GitHub profile picture is
-	shown next to your posts. AvioBench does not store your email address, never sees your password, and cannot read
+	shown next to your posts. AvioBench does not get your email address from GitHub, never sees your password, and cannot read
 	your private repositories or change anything on GitHub.</p>
 	<p>One cookie keeps you signed in for up to 30 days. There are no advertising or tracking cookies and no analytics
 	scripts. The site is hosted on Cloudflare, which processes technical data such as IP addresses to deliver and
-	protect it. When you report a post, a short check by Cloudflare (Turnstile) confirms that a person is sending
-	the report; it runs only when you open the report box. To have your account and posts removed, delete your posts or write to the address below.</p>
+	protect it. When you report a post or sign up for email updates, a short check by Cloudflare (Turnstile) confirms
+	that a person is sending the form; it runs only when you open the report box or the sign-up page. To have your account and posts removed, delete your posts or write to the address below.</p>
+
+	<p>If you ask for <a href="/subscribe">email updates</a>, AvioBench stores your email address with the dates you
+	asked and confirmed, and uses it only to send you those updates. It is not shown to anyone and not connected to a
+	GitHub account. Cloudflare delivers the emails. Every one has an unsubscribe link, which deletes your address at
+	once. An address that is never confirmed is deleted within about a week.</p>
 
 	<h2 id="contact">Who maintains it</h2>
 	<p>AvioBench is an independent project maintained by the community of aviation developers who use it. It is not
@@ -1306,6 +1329,50 @@ export function aboutBody(contactEmail: string): Html {
 }
 
 // ---------- Small pages ----------
+
+/** The sign-up for email updates. */
+export function subscribeBody(o: {
+	email: string;
+	error?: string;
+	/** The public key of the "are you a person?" check, if there is one. */
+	personCheck: string | null;
+	/** The visitor pressed "Subscribe" on another page: send the form as soon as the check has passed. */
+	sendWhenPassed: boolean;
+}): Html {
+	return html`
+<section class="doc message">
+	<p class="eyebrow">Email updates</p>
+	<h1>Hear about new benchmarks</h1>
+	<p class="lead">Get an email when a developer posts a benchmark, and when a benchmark gets new results. Nothing else.</p>
+	<form method="post" action="/subscribe" class="subscribe" data-person-box${o.sendWhenPassed ? html` data-send-when-passed` : null}>
+		${field(
+			"Your email address",
+			"email",
+			html`<input id="f-email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" value="${o.email}"${o.error ? html` aria-invalid="true"` : null}${describedBy("email", false, !!o.error)}>`,
+			{ error: o.error },
+		)}
+		${o.personCheck ? personCheckBox(o.personCheck, "subscribe", "Signing up") : null}
+		<button class="btn" type="submit">Subscribe</button>
+		<p class="hint">We first send you one email to confirm the address. You can unsubscribe in any email, and your
+		address is then deleted. <a href="/about#privacy">Privacy</a></p>
+	</form>
+</section>`;
+}
+
+/**
+ * Where a link in an email leads: one button that does what the link says.
+ * Opening the link changes nothing by itself, because mail programs and virus
+ * scanners open links on their own.
+ */
+export function emailLinkBody(heading: string, text: string, action: string, label: string): Html {
+	return html`
+<section class="doc message">
+	<p class="eyebrow">Email updates</p>
+	<h1>${heading}</h1>
+	<p class="lead">${text}</p>
+	<form method="post" action="${action}"><button class="btn" type="submit">${label}</button></form>
+</section>`;
+}
 
 export function messageBody(heading: string, text: string, action?: { href: string; label: string }): Html {
 	return html`

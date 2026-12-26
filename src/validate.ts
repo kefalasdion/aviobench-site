@@ -101,6 +101,13 @@ function block(form: URLSearchParams, key: string): string {
 }
 
 /** Accepts only ordinary web links. Returns the tidied link, or null. */
+/** A plain email address in small letters, or null. Names, lists and comments around it are refused. */
+export function readEmail(value: string): string | null {
+	const email = value.trim().toLowerCase();
+	const plain = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
+	return email.length <= 254 && plain.test(email) ? email : null;
+}
+
 export function cleanUrl(value: string): string | null {
 	if (value.length > 300) return null;
 	let parsed: URL;

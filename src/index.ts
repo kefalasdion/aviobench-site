@@ -60,12 +60,14 @@ import {
 	type Score,
 } from "./db";
 import { escapeHtml, type Html } from "./html";
+import { CONFIRM_DAYS, confirmSubscriber, isSubscriber, readKey, removeSubscriber, requestUpdates, sendUpdates } from "./updates";
 import {
 	EMPTY_BENCHMARK,
 	EMPTY_SCORE,
 	MAX_RESULT_ROWS,
 	modelKey,
 	readBenchmark,
+	readEmail,
 	readFirstResults,
 	readScore,
 	type BenchmarkInput,
@@ -78,6 +80,7 @@ import {
 	aboutBody,
 	benchmarkBody,
 	benchmarkFormBody,
+	emailLinkBody,
 	homeBody,
 	layout,
 	messageBody,
@@ -87,6 +90,7 @@ import {
 	moreBody,
 	previewBody,
 	previewSigninBody,
+	subscribeBody,
 } from "./views";
 
 const CANONICAL_HOST = "aviobench.com";
@@ -97,7 +101,7 @@ const PERSON_CHECK_HOST = "https://challenges.cloudflare.com";
 
 /**
  * What a page may load. Everything comes from the site itself. The one
- * exception is the page that offers the "are you a person?" check, which may
+ * exception is a page that offers the "are you a person?" check, which may
  * also run Cloudflare's script for it and show it in a frame.
  */
 function contentPolicy(personCheck = false): string {
@@ -146,7 +150,7 @@ function page(
 		body: Html;
 		status?: number;
 		noindex?: boolean;
-		script?: "feed" | "report";
+		script?: "feed" | "person-check";
 		/** The page shows the "are you a person?" check, so it may load Cloudflare's script for it. */
 		personCheck?: boolean;
 	},
@@ -472,7 +476,7 @@ async function showBenchmark(
 		title: benchmark.name,
 		description: benchmark.summary,
 		status: extra.status,
-		script: personCheck ? "report" : undefined,
+		script: personCheck ? "person-check" : undefined,
 		personCheck: !!personCheck,
 		body: benchmarkBody(benchmark, scores, {
 			canEdit: editable,
@@ -679,6 +683,95 @@ async function reportAction(c: Ctx, user: User, benchmark: Benchmark): Promise<R
 		);
 	}
 	return redirect(`/b/${benchmark.slug}?done=reported`);
+}
+
+// ---------- Email updates ----------
+
+function subscribePage(
+	c: Ctx,
+	options: { email?: string; error?: string; sendWhenPassed?: boolean; status?: number } = {},
+): Response {
+	const personCheck = c.env.TURNSTILE_SITE_KEY || null;
+	return page(c, {
+		title: "Email updates",
+		description: "Get an email when an aviation AI benchmark is posted on AvioBench, or gets new results.",
+		status: options.status,
+		script: personCheck ? "person-check" : undefined,
+		personCheck: !!personCheck,
+		body: subscribeBody({
+			email: options.email ?? "",
+			error: options.error,
+			personCheck,
+			sendWhenPassed: options.sendWhenPassed ?? false,
+		}),
+	});
+}
+
+async function subscribeAction(c: Ctx): Promise<Response> {
+	const form = await readForm(c.request);
+	if (!form) return message(c, 400, "Something went wrong", BAD_FORM);
+	const typed = (form.get("email") ?? "").slice(0, 254);
+	const email = readEmail(typed);
+	if (!email) return subscribePage(c, { email: typed, error: "Type a full email address, like you@example.com.", status: 422 });
+	if (c.env.TURNSTILE_SITE_KEY) {
+		// The small form next to the feed has no check of its own: it is made here, on the way.
+		if (!form.has("cf-turnstile-response")) return subscribePage(c, { email, sendWhenPassed: true });
+		if (!(await passedPersonCheck(c, form, "subscribe"))) {
+			const error = "We could not confirm that a person sent this. Please try again.";
+			return subscribePage(c, { email, error, status: 403 });
+		}
+	}
+	const result = await requestUpdates(c.env, email, c.url.origin);
+	if (result !== "ok") {
+		const error = "We could not send the email to confirm your address. Please try again in an hour.";
+		return subscribePage(c, { email, error, status: 503 });
+	}
+	return redirect("/subscribe?done=sent");
+}
+
+/** The pages behind the links in the emails. The secret key in the link says whose address it is. */
+async function emailLinkRoutes(c: Ctx, what: "confirm" | "unsubscribe"): Promise<Response> {
+	const key = readKey(c.url);
+	const again = { href: "/subscribe", label: "Sign up again" };
+	if (what === "unsubscribe") {
+		if (key && c.method === "GET" && (await isSubscriber(c.env, key))) {
+			return page(c, {
+				title: "Unsubscribe",
+				noindex: true,
+				body: emailLinkBody(
+					"Stop the emails?",
+					"You will get no more email updates from AvioBench, and your address is deleted.",
+					`/unsubscribe?key=${key}`,
+					"Unsubscribe",
+				),
+			});
+		}
+		if (key && c.method === "POST") await removeSubscriber(c.env, key);
+		return message(c, 200, "You are unsubscribed", "Your address is not on our list. You will get no more email updates.");
+	}
+	const good = key && (c.method === "POST" ? await confirmSubscriber(c.env, key) : await isSubscriber(c.env, key));
+	if (!good) {
+		const text = `Links to confirm an address work for ${CONFIRM_DAYS} days, and stop working once you unsubscribe.`;
+		return message(c, 404, "This link no longer works", text, again);
+	}
+	if (c.method === "POST") {
+		return message(
+			c,
+			200,
+			"You are subscribed",
+			"We will email you when a benchmark is posted and when one gets new results. Every email has an unsubscribe link.",
+		);
+	}
+	return page(c, {
+		title: "Confirm your address",
+		noindex: true,
+		body: emailLinkBody(
+			"Confirm your address",
+			"Press the button to get an email when a benchmark is posted, and when one gets new results.",
+			`/subscribe/confirm?key=${key}`,
+			"Yes, send me updates",
+		),
+	});
 }
 
 // ---------- Moderation ----------
@@ -1029,6 +1122,9 @@ async function route(c: Ctx): Promise<Response> {
 	const first = segments[0] ?? "";
 
 	if (method !== "GET" && method !== "POST") return methodNotAllowed(c);
+	// Mail programs have their own "Unsubscribe" button, which sends its request from outside
+	// the site. The secret key in the address is what allows it.
+	if (c.path === "/unsubscribe") return emailLinkRoutes(c, "unsubscribe");
 	if (method === "POST" && crossSite(c.request, c.url)) {
 		return message(c, 403, "That did not work", "The form was not sent from this site. Go back and try again.");
 	}
@@ -1061,6 +1157,16 @@ async function route(c: Ctx): Promise<Response> {
 				formPage(c, "new", "/new", EMPTY_BENCHMARK, {}, "/")
 			);
 		}
+		if (first === "subscribe") {
+			if (method === "POST") return subscribeAction(c);
+			if (c.url.searchParams.get("done") !== "sent") return subscribePage(c);
+			return message(
+				c,
+				200,
+				"Check your inbox",
+				"We have sent you an email with a button to confirm your address. Look in the spam folder too. If you already get our updates, nothing changes and no email comes.",
+			);
+		}
 		if (first === "signin" && method === "GET") return signin(c);
 		if (first === "signout" && method === "POST") {
 			return redirect("/", [await endSession(c.request, c.env, c.secure)]);
@@ -1069,6 +1175,7 @@ async function route(c: Ctx): Promise<Response> {
 		if (first === "site.webmanifest" && method === "GET") return webManifest();
 	}
 	if (segments.length === 2) {
+		if (first === "subscribe" && segments[1] === "confirm") return emailLinkRoutes(c, "confirm");
 		if (first === "avatar" && method === "GET") return avatarRoute(c, segments);
 		if (first === "auth" && segments[1] === "callback" && method === "GET") return githubCallback(c);
 		if (first === "auth" && segments[1] === "dev" && method === "POST") return devSignin(c);
@@ -1127,5 +1234,10 @@ export default {
 				secure,
 			);
 		}
+	},
+
+	/** Runs every five minutes on the real site ("triggers" in wrangler.jsonc). */
+	async scheduled(_controller, env): Promise<void> {
+		await sendUpdates(env, `https://${CANONICAL_HOST}`);
 	},
 } satisfies ExportedHandler<Env>;

@@ -15,7 +15,7 @@
   Cache-Control: public, max-age=86400
 /feed.js
   Cache-Control: public, max-age=86400
-/report.js
+/person-check.js
   Cache-Control: public, max-age=86400
 /favicon.svg
   Cache-Control: public, max-age=86400

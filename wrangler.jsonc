@@ -33,12 +33,19 @@
 		{ "name": "FORM_LIMIT", "namespace_id": "248102", "simple": { "limit": 60, "period": 60 } }
 	],
 
+	// Sends the email updates (Cloudflare Email Sending). The local preview does not
+	// deliver anything: it writes each email to a file and prints where it is.
+	"send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["updates@aviobench.com"] }],
+
 	"vars": {
 		// GitHub numeric account ids that may remove any post and block accounts.
 		// An id is used, not a username, because usernames can be renamed and reused.
 		"ADMIN_GITHUB_IDS": "248001781",
 		"CONTACT_EMAIL": "dennis@aviobench.com",
-		// The "are you a person?" check on "Report as spam" (Cloudflare Turnstile).
+		// The address email updates come from. Answers to them go to CONTACT_EMAIL.
+		"EMAIL_FROM": "updates@aviobench.com",
+		// The "are you a person?" check on "Report as spam" and on the
+		// sign-up for email updates (Cloudflare Turnstile).
 		// The site key is public. Its secret half is TURNSTILE_SECRET (.dev.vars here,
 		// a Worker secret on the real site). An answer counts only if it was made on
 		// one of these host names.
@@ -78,9 +85,13 @@
 				{ "name": "SIGNIN_LIMIT", "namespace_id": "248101", "simple": { "limit": 20, "period": 60 } },
 				{ "name": "FORM_LIMIT", "namespace_id": "248102", "simple": { "limit": 60, "period": 60 } }
 			],
+			"send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["updates@aviobench.com"] }],
+			// Every five minutes: look for new benchmarks and results, and email the subscribers.
+			"triggers": { "crons": ["*/5 * * * *"] },
 			"vars": {
 				"ADMIN_GITHUB_IDS": "248001781",
 				"CONTACT_EMAIL": "dennis@aviobench.com",
+				"EMAIL_FROM": "updates@aviobench.com",
 				"TURNSTILE_SITE_KEY": "0x4AAAAAAG-vLTk1zItg5yRy",
 				"TURNSTILE_HOSTNAMES": "aviobench.com"
 			},
@@ -88,7 +99,7 @@
 			// never written in this file. A deploy is refused if one listed here is
 			// missing. GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET come from the GitHub
 			// OAuth app that signs people in; TURNSTILE_SECRET is the "are you a person?"
-			// check on "Report as spam".
+			// check on "Report as spam" and the sign-up for email updates.
 			"secrets": { "required": ["GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "TURNSTILE_SECRET"] }
 		}
 	}

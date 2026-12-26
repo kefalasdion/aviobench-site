@@ -15,7 +15,7 @@ const root = path.join(import.meta.dirname, "..");
 const FILES = [
 	"styles.css",
 	"feed.js",
-	"report.js",
+	"person-check.js",
 	"favicon.svg",
 	"favicon.ico",
 	"favicon-48.png",
