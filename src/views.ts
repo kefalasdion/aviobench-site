@@ -1,7 +1,8 @@
 // The pages. Plain server-rendered HTML. The only scripts in the browser are
 // public/feed.js, which loads older posts into the feed as the reader scrolls,
-// public/person-check.js, which shows the "are you a person?" check on two forms, and
-// public/post-form.js, which repeats the names of extra numbers next to their boxes.
+// public/person-check.js, which shows the "are you a person?" check on two forms,
+// public/post-form.js, which repeats the names of extra numbers next to their boxes, and
+// public/share.js, which adds the phone's share menu and copying to the "Share" box.
 // Every post is drawn as a picture: a dark "display" panel with the results as bars.
 
 import type { ConsentDescription } from "@cloudflare/workers-oauth-provider";
@@ -21,7 +22,9 @@ import type {
 	ReportedPost,
 	Score,
 } from "./db";
+import { dotGraph, NUMBERED_DOTS, type Point, SCORE_SCALE, scaleFor } from "./dots";
 import { Html, html, type Part } from "./html";
+import { cardLabel, kicker, MARK_SHAPES, plural, regNo } from "./labels";
 import {
 	barLength,
 	EXTRA_SLOTS,
@@ -36,6 +39,7 @@ import {
 	READY_EXTRAS,
 	withUnit,
 } from "./measures";
+import { pictureAddress, pictureAlt } from "./picture";
 import {
 	EMPTY_ROW,
 	EMPTY_SCORE,
@@ -52,10 +56,6 @@ import {
 const SITE_NAME = "AvioBench";
 const SHARE_PICTURE_ALT = "AvioBench: how AI models perform on real aviation work";
 
-export function regNo(id: number): string {
-	return `AB-${String(id).padStart(4, "0")}`;
-}
-
 export function formatScore(value: number): string {
 	return String(Number(value.toFixed(1)));
 }
@@ -63,16 +63,6 @@ export function formatScore(value: number): string {
 /** Bar length. Widths come from ready-made classes because inline styles are switched off for safety. */
 function barWidth(score: number, full = 100): string {
 	return `w${barLength(score, full)}`;
-}
-
-/** "Model A · high thinking": the model, and what tells this result apart from its others. */
-export function modelLabel(result: { model: string; setting: string }): string {
-	return result.setting ? `${result.model} · ${result.setting}` : result.model;
-}
-
-/** The same for the small cards of the feed, where room is short: the setting only when the model is there twice. */
-function cardLabel(result: { model: string; setting: string }, shown: { model: string }[]): string {
-	return shown.filter((other) => other.model === result.model).length > 1 ? modelLabel(result) : result.model;
 }
 
 const OPTIONAL = html` <span class="opt">optional</span>`;
@@ -94,10 +84,6 @@ export function ago(iso: string, now: Date): string {
 	return iso.slice(0, 10);
 }
 
-function plural(n: number, one: string, many: string): string {
-	return `${n.toLocaleString("en-GB")} ${n === 1 ? one : many}`;
-}
-
 function avatar(githubId: number, size: number): Html {
 	return html`<img class="avatar" src="/avatar/${githubId}" alt="" width="${size}" height="${size}" loading="lazy" decoding="async">`;
 }
@@ -110,15 +96,13 @@ function hostOf(url: string): string {
 	}
 }
 
-// The mark is a windsock in a light wind: the airfield's own measuring instrument,
-// whose stripes are also the bars of a results chart. Drawn on a 64 x 64 grid by
-// brand/marks.py; the same shapes are in public/favicon.svg and brand/.
+/** The logo, in the colours the stylesheet gives it. */
 const MARK = html`<svg class="mark" viewBox="0 0 64 64" width="34" height="34" aria-hidden="true">
-	<path class="mark-ink" d="M11.6 59.2V7.1a2.3 2.3 0 0 1 4.6 0V59.2z" />
-	<path class="mark-ink" d="M31.97 8.19C34.26 8.62 36.5 9.13 38.66 9.72C40.82 10.31 42.91 10.98 44.93 11.74C46.95 12.49 48.89 13.31 50.75 14.22C52.62 15.12 54.4 16.1 56.1 17.15C57.2 17.51 57.11 20.8 55.88 24.49C54.65 28.18 52.75 30.87 51.65 30.5C50.08 30.46 48.51 30.49 46.93 30.59C45.35 30.69 43.76 30.86 42.15 31.09C40.54 31.32 38.92 31.61 37.27 31.97C35.62 32.32 33.95 32.74 32.26 33.21C34.33 33.19 35.95 27.57 35.87 20.66C35.79 13.75 34.04 8.16 31.97 8.19Z" />
-	<path class="mark-signal" fill-rule="evenodd" d="M22.13 6.88C23.06 6.95 23.98 7.04 24.9 7.14C25.81 7.24 26.72 7.36 27.61 7.48C28.51 7.61 29.4 7.74 30.28 7.89C31.16 8.04 32.03 8.2 32.89 8.37C34.93 8.36 36.6 13.88 36.62 20.69C36.63 27.5 34.98 33.02 32.94 33.03C32.3 33.2 31.66 33.38 31.01 33.57C30.36 33.76 29.71 33.96 29.06 34.17C28.4 34.38 27.74 34.6 27.08 34.82C26.41 35.05 25.75 35.28 25.07 35.52C22.7 35.77 20.12 29.55 19.3 21.64C18.49 13.73 19.75 7.12 22.13 6.88ZM22.4 9.56C23.29 9.47 24.55 14.61 25.21 21.03C25.87 27.46 25.69 32.75 24.8 32.84C23.91 32.93 22.65 27.79 21.99 21.37C21.33 14.94 21.51 9.65 22.4 9.56Z" />
-	<path class="mark-signal" d="M40.23 10.17C41.03 10.41 41.82 10.66 42.61 10.92C43.39 11.18 44.17 11.45 44.93 11.74C45.69 12.02 46.45 12.31 47.19 12.62C47.93 12.93 48.66 13.24 49.38 13.57C50.8 13.87 51.14 17.94 50.14 22.67C49.15 27.39 47.19 30.98 45.78 30.68C45.18 30.73 44.57 30.79 43.97 30.86C43.37 30.93 42.76 31 42.15 31.09C41.54 31.18 40.93 31.27 40.32 31.38C39.71 31.48 39.09 31.6 38.47 31.72C40.26 31.87 42.1 27.16 42.58 21.21C43.07 15.26 42.01 10.31 40.23 10.17ZM55.41 16.73C56.05 17.11 56.67 17.5 57.28 17.9C57.9 18.29 58.5 18.7 59.09 19.12C59.67 19.54 60.25 19.96 60.82 20.4C61.38 20.83 61.94 21.27 62.48 21.72C63.25 22.1 62.86 24.5 61.6 27.08C60.35 29.66 58.7 31.45 57.92 31.08C57.35 30.98 56.78 30.9 56.2 30.83C55.63 30.76 55.05 30.71 54.48 30.66C53.9 30.61 53.32 30.57 52.75 30.54C52.17 30.52 51.59 30.5 51.01 30.49C52.16 30.85 54.06 28.07 55.28 24.27C56.49 20.47 56.55 17.09 55.41 16.73Z" />
+	<g class="mark-ink">${MARK_SHAPES.ink}</g>
+	<g class="mark-signal">${MARK_SHAPES.signal}</g>
 </svg>`;
+
+export type Script = "feed" | "person-check" | "post-form" | "share";
 
 interface LayoutOptions {
 	title: string;
@@ -130,8 +114,10 @@ interface LayoutOptions {
 	openReports?: number;
 	body: Html;
 	noindex?: boolean;
-	/** A script from public/ this page uses, by name. Most pages use none. */
-	script?: "feed" | "person-check" | "post-form";
+	/** The scripts from public/ this page uses, by name. Most pages use none. */
+	scripts?: Script[];
+	/** The picture shown when this page's link is shared, 1200 x 630. The site's own when left out. */
+	picture?: { address: string; alt: string };
 }
 
 export function layout(o: LayoutOptions): Html {
@@ -155,11 +141,11 @@ ${o.noindex ? html`<meta name="robots" content="noindex">` : html`<link rel="can
 <meta property="og:description" content="${description}">
 <meta property="og:type" content="website">
 <meta property="og:url" content="${o.origin}${o.path}">
-<meta property="og:image" content="${o.origin}${asset("/share.png")}">
+<meta property="og:image" content="${o.origin}${o.picture?.address ?? asset("/share.png")}">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="${SHARE_PICTURE_ALT}">
+<meta property="og:image:alt" content="${o.picture?.alt ?? SHARE_PICTURE_ALT}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#f5f3ec">
 <link rel="icon" href="${asset("/favicon.ico")}" sizes="32x32">
@@ -169,7 +155,7 @@ ${o.noindex ? html`<meta name="robots" content="noindex">` : html`<link rel="can
 <link rel="manifest" href="/site.webmanifest">
 <link rel="preload" href="/fonts/b612-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="${asset("/styles.css")}">
-${o.script ? html`<script src="${asset(`/${o.script}.js`)}" defer></script>` : null}
+${(o.scripts ?? []).map((script) => html`<script src="${asset(`/${script}.js`)}" defer></script>`)}
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -241,11 +227,6 @@ function wide(name: string, main: MainResult): string {
 	return main.measure === "score" ? name : `${name} ${name}-wide`;
 }
 
-/** The small line above a post's name. Where the shortest bar wins, it says so. */
-function kicker(b: Benchmark, number: string): string {
-	return [number, b.metric, b.better === "lower" ? "lower is better" : ""].filter(Boolean).join(" · ");
-}
-
 /** The best result in large figures. A long number is set smaller, so it does not push the name aside. */
 function bestResult(value: number, b: Benchmark): Html {
 	const text = formatResult(value, b);
@@ -254,101 +235,10 @@ function bestResult(value: number, b: Benchmark): Html {
 
 // ---------- Dot graph ----------
 
-/** How many dots carry their place number. Results further down are drawn as small plain dots. */
-const NUMBERED_DOTS = 12;
-
-/** Where a number sits along a side of a dot graph (0 to 100), and the numbers printed there. */
-export interface Scale {
-	place(value: number): number;
-	ticks: { at: number; label: string }[];
-}
-
-function axisNumber(value: number): string {
-	const short = (n: number) => String(Number(n.toPrecision(3)));
-	if (value >= 1_000_000) return `${short(value / 1_000_000)}M`;
-	if (value >= 10_000) return `${short(value / 1000)}k`;
-	return short(value);
-}
-
-/** The nearest round number (1, 2 or 5 times a power of ten) at or below, or at or above, a value. */
-function roundNumber(value: number, direction: "down" | "up"): number {
-	const base = 10 ** Math.floor(Math.log10(value));
-	const times = value / base;
-	if (direction === "down") return ([5, 2, 1].find((n) => n <= times * (1 + 1e-9)) ?? 1) * base;
-	return ([1, 2, 5, 10].find((n) => n >= times * (1 - 1e-9)) ?? 10) * base;
-}
-
-/** Numbers printed along the bottom are kept at least this far apart, in hundredths of the width. */
-const TICK_GAP = 15;
-
-/**
- * Chooses the scale along the bottom from the numbers themselves. Numbers that
- * span a wide range (0.03 next to 1.45) are spread out by their size, each
- * step ten times the one before, or the small ones would all sit in a corner;
- * otherwise the scale runs evenly from zero to a round number above the largest.
- */
-export function scaleFor(values: number[]): Scale {
-	const max = Math.max(0, ...values);
-	const min = values.length > 0 ? Math.min(...values) : 0;
-	if (values.length > 1 && min > 0 && max / min >= 20) {
-		const low = roundNumber(min, "down");
-		const high = roundNumber(max, "up");
-		const from = Math.log10(low);
-		const span = Math.log10(high) - from;
-		const place = (value: number) => ((Math.log10(value) - from) / span) * 100;
-		const ticks: Scale["ticks"] = [{ at: 0, label: axisNumber(low) }];
-		for (let power = Math.floor(from) + 1; 10 ** power < high; power++) {
-			const at = place(10 ** power);
-			const last = ticks[ticks.length - 1]?.at ?? 0;
-			if (at - last >= TICK_GAP && 100 - at >= TICK_GAP) ticks.push({ at, label: axisNumber(10 ** power) });
-		}
-		ticks.push({ at: 100, label: axisNumber(high) });
-		return { place, ticks };
-	}
-	const rough = (max || 1) / 4;
-	const unit = 10 ** Math.floor(Math.log10(rough));
-	const step = [1, 2, 2.5, 5, 10].map((times) => times * unit).find((size) => size >= rough * (1 - 1e-9)) ?? 10 * unit;
-	return {
-		place: (value) => (value / (step * 4)) * 100,
-		ticks: [0, 1, 2, 3, 4].map((n) => ({ at: n * 25, label: axisNumber(step * n) })),
-	};
-}
-
 /** A whole number from 0 to 100, for the classes that place things across and up the graph. */
 function percent(value: number): number {
 	return Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : 0;
 }
-
-/** A result on a dot graph: its main result, the number along the bottom, and its place among the post's results. */
-interface Point {
-	value: number;
-	x: number;
-	rank: number;
-}
-
-/** The results that can be drawn as dots: those with a number for the bottom. `rank` counts every result, best first. */
-function pointsOf(results: { score: number; extras: ExtraValues }[], bottom: ExtraNumber): Point[] {
-	const points: Point[] = [];
-	results.forEach((result, index) => {
-		const x = result.extras[bottom.slot];
-		if (x !== undefined) points.push({ value: result.score, x, rank: index + 1 });
-	});
-	return points;
-}
-
-/** What a post's dot graph is drawn from, or null when it shows bars. */
-function dotGraph(b: Benchmark, results: { score: number; extras: ExtraValues }[]): { points: Point[]; bottom: ExtraNumber } | null {
-	const bottom = b.chart === "dots" ? b.extras[0] : undefined;
-	if (!bottom) return null;
-	const points = pointsOf(results, bottom);
-	// A dot graph needs at least one result with a number for the bottom; otherwise the bars are shown.
-	return points.length > 0 ? { points, bottom } : null;
-}
-
-const SCORE_SCALE: Scale = {
-	place: (value) => value,
-	ticks: [0, 25, 50, 75, 100].map((n) => ({ at: n, label: String(n) })),
-};
 
 const SCORE: MainResult = { measure: "score", unit: "", better: "higher" };
 
@@ -380,9 +270,45 @@ function plot(points: Point[], bottom: { name: string; unit: string }, main: Mai
 	</span>`;
 }
 
+// ---------- Sharing ----------
+
+/**
+ * The "Share" button of a post and the box it opens: the whole graph as a picture, and what
+ * can be done with it. The social networks take only a link from another site; they show the
+ * post's preview card with it. The buttons that need a script start hidden.
+ */
+function shareBox(b: Benchmark, results: Score[] | Post["top"], count: number, origin: string): Html {
+	const picture = pictureAddress(b, results, count);
+	const link = `${origin}/b/${b.slug}`;
+	const file = `aviobench-${regNo(b.id).toLowerCase()}.png`;
+	const q = encodeURIComponent;
+	const networks = [
+		["LinkedIn", `https://www.linkedin.com/sharing/share-offsite/?url=${q(link)}`],
+		["X", `https://x.com/intent/post?text=${q(b.name)}&url=${q(link)}`],
+		["Facebook", `https://www.facebook.com/sharer/sharer.php?u=${q(link)}`],
+		["WhatsApp", `https://wa.me/?text=${q(`${b.name}\n${link}`)}`],
+	];
+	return html`<details class="share">
+	<summary class="btn btn-ghost btn-small">Share<span class="sr"> “${b.name}”</span></summary>
+	<div class="share-box" data-share data-picture="${picture}" data-file="${file}" data-link="${link}" data-title="${b.name}">
+		<img src="${picture}" alt="${pictureAlt(b, results)}" loading="lazy" decoding="async">
+		<p class="share-row">
+			<button class="btn btn-small" type="button" data-do="send" hidden>Share the picture</button>
+			<a class="btn btn-ghost btn-small" href="${picture}" download="${file}">Save the picture</a>
+			<button class="btn btn-ghost btn-small" type="button" data-do="copy-picture" hidden>Copy the picture</button>
+			<button class="btn btn-ghost btn-small" type="button" data-do="copy-link" hidden>Copy the link</button>
+		</p>
+		<p class="share-row share-networks"><span>Or post the link on</span>
+			${networks.map(([name, address]) => html`<a href="${address}" rel="nofollow noopener" target="_blank">${name}</a>`)}
+		</p>
+		<p class="hint" role="status" data-share-status></p>
+	</div>
+</details>`;
+}
+
 // ---------- Feed ----------
 
-function postCard(post: Post, now: Date, ownerActions: Html | null, viewerId: number | null): Html {
+function postCard(post: Post, now: Date, ownerActions: Html | null, viewerId: number | null, origin: string): Html {
 	const best = post.top[0];
 	const graph = dotGraph(post, post.top);
 	const shown = post.top.slice(0, 3);
@@ -426,6 +352,7 @@ function postCard(post: Post, now: Date, ownerActions: Html | null, viewerId: nu
 			${viewerId !== post.user_id ? html`<a class="quiet" href="/b/${post.slug}?report=1#report">Report spam</a>` : null}
 		</span>
 	</footer>
+	${shareBox(post, post.top, post.score_count, origin)}
 	${ownerActions}
 </article>`;
 }
@@ -441,9 +368,10 @@ function feedItems(
 	now: Date,
 	viewerId: number | null,
 	continued: boolean,
+	origin: string,
 ): Html {
 	const query = `${categorySlug ? `category=${categorySlug}&` : ""}before=${batch.older}`;
-	return html`${batch.posts.map((post) => postCard(post, now, null, viewerId))}
+	return html`${batch.posts.map((post) => postCard(post, now, null, viewerId, origin))}
 				${
 					batch.older
 						? html`<p class="pager"><a class="btn btn-ghost" href="/?${query}" data-more="/more?${query}">Show older posts</a></p>`
@@ -454,14 +382,20 @@ function feedItems(
 }
 
 /** The next batch of the feed on its own, added to the page while the reader scrolls. */
-export function moreBody(batch: FeedBatch, categorySlug: string | null, now: Date, viewerId: number | null): Html {
-	return feedItems(batch, categorySlug, now, viewerId, true);
+export function moreBody(
+	batch: FeedBatch,
+	categorySlug: string | null,
+	now: Date,
+	viewerId: number | null,
+	origin: string,
+): Html {
+	return feedItems(batch, categorySlug, now, viewerId, true, origin);
 }
 
 // ---------- My benchmarks ----------
 
 /** The signed-in developer's own posts, each with the buttons to change or delete it. */
-export function mineBody(user: User, posts: Post[], now: Date, notice: string | null): Html {
+export function mineBody(user: User, posts: Post[], now: Date, notice: string | null, origin: string): Html {
 	return html`
 <div class="single">
 <section class="page-head">
@@ -488,6 +422,7 @@ ${
 		</details>
 	</div>`,
 					user.id,
+					origin,
 				),
 			)
 		: html`<div class="empty">
@@ -515,7 +450,7 @@ function miniModels(models: ModelCard[]): Html {
 	</ol>`;
 }
 
-export function homeBody(data: FeedData, now: Date, firstPage: boolean, viewerId: number | null): Html {
+export function homeBody(data: FeedData, now: Date, firstPage: boolean, viewerId: number | null, origin: string): Html {
 	const pad = (n: number) => String(n).padStart(3, "0");
 	const cat = data.current;
 
@@ -555,7 +490,7 @@ export function homeBody(data: FeedData, now: Date, firstPage: boolean, viewerId
 
 	const feed =
 		data.posts.length > 0
-			? feedItems(data, cat?.slug ?? null, now, viewerId, !firstPage)
+			? feedItems(data, cat?.slug ?? null, now, viewerId, !firstPage, origin)
 			: html`<div class="empty">
 				<p class="empty-no">AB-0001</p>
 				<p>No benchmarks posted yet. The first one gets number AB-0001.</p>
@@ -717,6 +652,8 @@ export interface BenchmarkPageOptions {
 	atLimit: boolean;
 	modelNames: string[];
 	now: Date;
+	/** The site's own address, for the links that are shared. */
+	origin: string;
 	/** Set on the check page shown before posting: what goes above and below the post. */
 	preview?: { before: Html; after: Html };
 }
@@ -951,6 +888,7 @@ export function benchmarkBody(b: Benchmark, scores: Score[], o: BenchmarkPageOpt
 			${graph ? plot(graph.points, graph.bottom, b, "full") : null}
 			${results}
 		</div>
+		${o.preview ? null : shareBox(b, scores, scores.length, o.origin)}
 		<div class="post-body">
 			<p class="lead">${b.summary}</p>
 			<ul class="facts">${facts}</ul>
@@ -1051,6 +989,8 @@ export function previewBody(
 		} Your post gets its number (AB-…) when you post it.</p>
 	</form>`;
 	return benchmarkBody(b, scores, {
+		// A post that is not up yet cannot be shared, so no address is needed.
+		origin: "",
 		canEdit: false,
 		canRemove: false,
 		canBlock: false,

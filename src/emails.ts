@@ -5,7 +5,7 @@ import { asset } from "./assets";
 import type { Benchmark } from "./db";
 import { html, type Html, type Part } from "./html";
 import { barLength, formatResult, fullBar } from "./measures";
-import { modelLabel, regNo } from "./views";
+import { modelLabel, regNo } from "./labels";
 
 export interface EmailText {
 	subject: string;

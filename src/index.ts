@@ -69,6 +69,7 @@ import {
 } from "./db";
 import { escapeHtml, type Html } from "./html";
 import { compareResults, MEASURES } from "./measures";
+import { cardSvg, drawPicture, fingerprint, graphSvg, pictureAddress, pictureAlt } from "./picture";
 import { postingRefusal, publishBenchmark } from "./publish";
 import { CONFIRM_DAYS, confirmSubscriber, isSubscriber, readKey, removeSubscriber, requestUpdates, sendUpdates } from "./updates";
 import {
@@ -107,6 +108,7 @@ import {
 	moreBody,
 	previewBody,
 	previewSigninBody,
+	type Script,
 	subscribeBody,
 } from "./views";
 
@@ -167,7 +169,9 @@ function page(
 		body: Html;
 		status?: number;
 		noindex?: boolean;
-		script?: "feed" | "person-check" | "post-form";
+		scripts?: Script[];
+		/** The picture shown when the link of this page is shared. */
+		picture?: { address: string; alt: string };
 		/** The page shows the "are you a person?" check, so it may load Cloudflare's script for it. */
 		personCheck?: boolean;
 	},
@@ -181,7 +185,8 @@ function page(
 		openReports: c.openReports,
 		body: options.body,
 		noindex: options.noindex,
-		script: options.script,
+		scripts: options.scripts,
+		picture: options.picture,
 	});
 	const headers: Record<string, string> = {
 		"Content-Type": "text/html; charset=utf-8",
@@ -358,9 +363,9 @@ async function home(c: Ctx): Promise<Response> {
 	if (category && !data.current) return redirect("/");
 	return page(c, {
 		title: data.current ? `${data.current.name} benchmarks · AvioBench` : "AvioBench · Benchmarks for AI in aviation",
-		body: homeBody(data, new Date(), before === null, c.user?.id ?? null),
+		body: homeBody(data, new Date(), before === null, c.user?.id ?? null, c.url.origin),
 		noindex: before !== null,
-		script: "feed",
+		scripts: ["feed", "share"],
 	});
 }
 
@@ -373,7 +378,7 @@ async function more(c: Ctx): Promise<Response> {
 	const before = c.url.searchParams.get("before") ?? "";
 	if (!/^\d{1,12}$/.test(before) || (category !== null && !/^[a-z0-9-]{1,60}$/.test(category))) return notFound(c);
 	const batch = await loadMorePosts(c.env, category, Number(before));
-	return new Response(moreBody(batch, category, new Date(), c.user?.id ?? null).value, {
+	return new Response(moreBody(batch, category, new Date(), c.user?.id ?? null, c.url.origin).value, {
 		headers: {
 			"Content-Type": "text/html; charset=utf-8",
 			"Cache-Control": "private, no-cache",
@@ -396,8 +401,9 @@ async function mine(c: Ctx): Promise<Response> {
 	const posts = await loadPostsBy(c.env, c.user.id);
 	return page(c, {
 		title: "My benchmarks",
-		body: mineBody(c.user, posts, new Date(), c.url.searchParams.get("done") === "deleted" ? "Post deleted." : null),
+		body: mineBody(c.user, posts, new Date(), c.url.searchParams.get("done") === "deleted" ? "Post deleted." : null, c.url.origin),
 		noindex: true,
+		scripts: ["share"],
 	});
 }
 
@@ -443,7 +449,8 @@ async function showBenchmark(
 		title: benchmark.name,
 		description: benchmark.summary,
 		status: extra.status,
-		script: personCheck ? "person-check" : undefined,
+		picture: { address: pictureAddress(benchmark, scores, scores.length, "card"), alt: pictureAlt(benchmark, scores) },
+		scripts: personCheck ? ["share", "person-check"] : ["share"],
 		personCheck: !!personCheck,
 		body: benchmarkBody(benchmark, scores, {
 			canEdit: editable,
@@ -460,6 +467,7 @@ async function showBenchmark(
 			atLimit: scores.length >= MAX_SCORES_PER_BENCHMARK,
 			modelNames,
 			now: new Date(),
+			origin: c.url.origin,
 		}),
 	});
 }
@@ -484,7 +492,7 @@ async function formPage(
 		body: benchmarkFormBody(mode, action, input, errors, cancelHref, categories, results, modelNames, focusRow, today()),
 		status,
 		noindex: true,
-		script: "post-form",
+		scripts: ["post-form"],
 	});
 }
 
@@ -658,7 +666,7 @@ function subscribePage(
 		title: "Email updates",
 		description: "Get an email when an aviation AI benchmark is posted on AvioBench, or gets new results.",
 		status: options.status,
-		script: personCheck ? "person-check" : undefined,
+		scripts: personCheck ? ["person-check"] : undefined,
 		personCheck: !!personCheck,
 		body: subscribeBody({
 			email: options.email ?? "",
@@ -833,6 +841,30 @@ async function addScoreAction(c: Ctx, benchmark: Benchmark): Promise<Response> {
 	return redirect(`/b/${benchmark.slug}?done=result`);
 }
 
+/**
+ * The graph of a post as a picture, or the preview card of its link. Drawing takes a moment
+ * of computing time, so a finished picture is kept, under a name that depends only on what
+ * it shows: asking for it again and again, with whatever address, draws it once.
+ */
+async function benchmarkPicture(c: Ctx, benchmark: Benchmark, file: "picture.png" | "card.png"): Promise<Response> {
+	const scores = await listScores(c.env, benchmark.id);
+	const svg = file === "card.png" ? cardSvg(benchmark, scores) : graphSvg(benchmark, scores);
+	const name = `${c.url.origin}/b/${benchmark.slug}/${file}?drawn=${fingerprint(svg)}`;
+	const kept = await caches.default.match(name);
+	if (kept) return kept;
+	const picture = await drawPicture(svg);
+	const response = new Response(picture, {
+		headers: {
+			"Content-Type": "image/png",
+			"Cache-Control": "public, max-age=86400",
+			// Chat programs that run in a browser show the picture straight from here.
+			"Cross-Origin-Resource-Policy": "cross-origin",
+		},
+	});
+	await caches.default.put(name, response.clone());
+	return response;
+}
+
 async function benchmarkRoutes(c: Ctx, segments: string[]): Promise<Response> {
 	const [, slug, action, scoreId, scoreAction] = segments;
 	if (!slug || !/^[a-z0-9-]{1,70}$/.test(slug)) return notFound(c);
@@ -842,6 +874,9 @@ async function benchmarkRoutes(c: Ctx, segments: string[]): Promise<Response> {
 
 	if (segments.length === 2) {
 		return method === "GET" ? showBenchmark(c, benchmark) : methodNotAllowed(c);
+	}
+	if (segments.length === 3 && (action === "picture.png" || action === "card.png")) {
+		return method === "GET" ? benchmarkPicture(c, benchmark, action) : methodNotAllowed(c);
 	}
 
 	// Everything below needs a signed-in person. After signing in to report, the
@@ -1268,8 +1303,9 @@ async function route(c: Ctx): Promise<Response> {
 function withSecurityHeaders(response: Response, secure: boolean): Response {
 	const headers = new Headers(response.headers);
 	for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
-		// A page that shows the "are you a person?" check has set its own, slightly wider, policy.
-		if (name === "Content-Security-Policy" && headers.has(name)) continue;
+		// A page that shows the "are you a person?" check has set its own, slightly wider, policy,
+		// and the picture of a post may be shown on other sites.
+		if (headers.has(name)) continue;
 		headers.set(name, value);
 	}
 	if (secure) headers.set("Strict-Transport-Security", HTTPS_ONLY);

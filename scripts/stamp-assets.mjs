@@ -17,6 +17,7 @@ const FILES = [
 	"feed.js",
 	"person-check.js",
 	"post-form.js",
+	"share.js",
 	"favicon.svg",
 	"favicon.ico",
 	"favicon-48.png",

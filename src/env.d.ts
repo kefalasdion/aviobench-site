@@ -18,3 +18,9 @@ interface Env {
 	DEV_OWNER_LOGIN?: string;
 	DEV_OWNER_NAME?: string;
 }
+
+// Packed into the Worker: the program that turns a drawing into a PNG (src/picture.ts).
+declare module "*.wasm" {
+	const module: WebAssembly.Module;
+	export default module;
+}

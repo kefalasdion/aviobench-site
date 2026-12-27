@@ -18,6 +18,9 @@
 	// nobody is ever shown an old copy.
 	"build": { "command": "node scripts/stamp-assets.mjs", "watch_dir": "public" },
 
+	// The fonts are packed into the Worker as well, for the pictures it draws (src/picture.ts).
+	"rules": [{ "type": "Data", "globs": ["**/*.woff2"], "fallthrough": true }],
+
 	"d1_databases": [
 		{
 			"binding": "DB",

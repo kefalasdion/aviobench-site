@@ -2,11 +2,12 @@
 
 The code of [aviobench.com](https://aviobench.com): a public feed where aviation
 developers post their AI benchmarks and the results. One Cloudflare Worker renders
-every page; the data is in one D1 database. Three small scripts run in the visitor's
-browser: `public/feed.js` loads older posts into the feed as the reader scrolls, and
+every page; the data is in one D1 database. Four small scripts run in the visitor's
+browser: `public/feed.js` loads older posts into the feed as the reader scrolls,
 `public/person-check.js` shows the "are you a person?" check when someone reports a
-post or signs up for email updates, and `public/post-form.js` repeats the names of the
-extra numbers beside their boxes on the posting form.
+post or signs up for email updates, `public/post-form.js` repeats the names of the
+extra numbers beside their boxes on the posting form, and `public/share.js` adds the
+phone's share menu and copying to the "Share" box of a post.
 Everything else works without scripts.
 
 AvioBench is an independent project maintained by the community. It is not owned by
@@ -39,14 +40,30 @@ any company. The pages say so.
   screen the side boxes wait until every post is shown.
 - The logo is a windsock in a light wind (its stripes double as chart bars). It is
   drawn by `brand/marks.py`, which also holds two alternatives; the shapes are copied
-  into `MARK` in `src/views.ts`, `public/favicon.svg` and `brand/`.
+  into `MARK_SHAPES` in `src/labels.ts`, `public/favicon.svg` and `brand/`.
   `brand/logo-options.html` shows the three directions side by side; the owner
   chose the windsock.
 - Small pictures of the site: browser-tab icons (`favicon.svg`, `favicon.ico`,
   `favicon-48.png`), phone home-screen icons (`apple-touch-icon.png`, `icon-*.png`,
   named in `/site.webmanifest`), and the picture shown when a link is shared
-  (`public/share.png`, 1200 x 630, a screenshot of `brand/share.html`). One share
-  picture serves every page; posts do not have their own.
+  (`public/share.png`, 1200 x 630, a screenshot of `brand/share.html`). It serves
+  every page except the posts, which have their own.
+- **Sharing.** Every post has a "Share" button, in the feed and on the post. It opens the
+  post's graph as a picture (`/b/<post>/picture.png`) with buttons to share it from a phone,
+  save it, copy it or copy the link, and links to LinkedIn, X, Facebook and WhatsApp.
+  Nothing is loaded from the networks, and they learn nothing until a link is pressed.
+  - The picture holds all the graph on the post holds: what is tested, how it was run, every
+    result (up to twenty) with its bar and extra numbers, and the dots of a dot graph. It is
+    1080 wide and as tall as that needs, about 1080 x 1400 for twelve results.
+  - Under a pasted link the networks show a card (`/b/<post>/card.png`, 1200 x 630). They
+    cut it to that shape, so it holds only the best five results and how the test was run,
+    and says so when results left out share first place.
+  - `src/picture.ts` draws both; `@resvg/resvg-wasm` turns the drawing into a PNG. `src/dots.ts`
+    holds what the dot graph on the page and in the picture share.
+  - The address ends with a fingerprint of the post, so a changed result gives a new address.
+    A finished picture is kept in Cloudflare's cache, so it is drawn once per change.
+  - Only the letters in the site's own font files can be drawn (Western European ones).
+    Others are left out. `brand/letter-widths.py` writes the letter widths used to break lines.
 - Needed for a post: name, one sentence, category, one result and the test date.
   Everything else is optional, the link to the benchmark included.
 - Nobody uploads a graph. The developer types in the results (AI model and
@@ -69,7 +86,7 @@ any company. The pages say so.
 - A post's graph is **bars** (the main result, the default) or **dots**: the main
   result set against the first extra number. The plot is plain HTML placed with the
   `px0…px100` / `py0…py100` classes at the end of `public/styles.css`, since the site
-  allows no inline styles. `scaleFor` in `src/views.ts` chooses the scale: even steps
+  allows no inline styles. `scaleFor` in `src/dots.ts` chooses the scale: even steps
   from zero, or, when the numbers span 20 times or more, steps of ten times. Dots carry
   the place number shown in the list of results; the first twelve are numbered, and the
   feed card draws up to twelve. A result without that extra number stays in the list

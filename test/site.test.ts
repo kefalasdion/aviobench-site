@@ -1,9 +1,11 @@
 import { applyD1Migrations, reset } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Benchmark, Score } from "../src/db";
+import { scaleFor } from "../src/dots";
 import worker from "../src/index";
+import { cardSvg, graphSvg } from "../src/picture";
 import { sendUpdates } from "../src/updates";
-import { scaleFor } from "../src/views";
 
 const BASE = "http://localhost";
 
@@ -170,6 +172,7 @@ describe("reading the site", () => {
 		expect((await get("/about")).headers.get("Cache-Control")).toBe("private, no-cache");
 		const feed = await (await get("/")).text();
 		expect(feed).toMatch(/<script src="\/feed\.js\?v=[0-9a-f]{10}" defer><\/script>/);
+		expect(feed).toMatch(/<script src="\/share\.js\?v=[0-9a-f]{10}" defer><\/script>/);
 	});
 
 	it("tells phones the site's name and icon", async () => {
@@ -693,8 +696,8 @@ describe("results", () => {
 		const home = await (await get("/")).text();
 		const card = home.slice(home.indexOf('<article class="post'), home.indexOf("</article>"));
 		expect(card).toContain("<b>87.5</b><span>Best score</span>");
-		expect(card).toContain("Model C");
-		expect(card).not.toContain("Model D");
+		expect(card).toContain('<span class="bar-name">Model C</span>');
+		expect(card).not.toContain('<span class="bar-name">Model D</span>');
 		expect(card).toContain("+ 1 more result");
 		expect(card).toContain("4 results");
 	});
@@ -1911,5 +1914,186 @@ describe("email updates", () => {
 		await run(8 * DAY);
 		expect(await subscribers()).toEqual([]);
 		expect((await get(linkIn(outbox[0], "/subscribe/confirm"))).status).toBe(404);
+	});
+});
+
+describe("sharing", () => {
+	/** The address of the first picture on a page, as the "Share" box gives it. */
+	function pictureOn(text: string): string {
+		const found = text.match(/data-picture="([^"]+)"/)?.[1];
+		if (!found) throw new Error("no picture on the page");
+		return found;
+	}
+
+	it("gives every post a share button with its own picture, in the feed, on the post and under My benchmarks", async () => {
+		const cookie = await signIn("author");
+		const path = await postBenchmark(cookie);
+		const onPost = await (await get(path)).text();
+		const picture = pictureOn(onPost);
+		expect(picture).toMatch(new RegExp(`^${path}/picture\\.png\\?v=[0-9a-f]{16}$`));
+		// Wherever the post is shown, it is the same picture.
+		for (const page of ["/", "/mine", "/?category=regulations"]) {
+			const text = await (await get(page, cookie)).text();
+			expect(pictureOn(text)).toBe(picture);
+			expect(text).toMatch(/<script src="\/share\.js\?v=[0-9a-f]{10}" defer><\/script>/);
+		}
+		expect(onPost).toContain('alt="Part-145 Regulation Q&amp;A. Best results: Model A 87.5."');
+		expect(onPost).toContain('download="aviobench-ab-0001.png"');
+		const link = encodeURIComponent(`http://localhost${path}`);
+		expect(onPost).toContain(`https://www.linkedin.com/sharing/share-offsite/?url=${link}`);
+		expect(onPost).toContain(`https://x.com/intent/post?text=Part-145%20Regulation%20Q%26A&amp;url=${link}`);
+		// The check page before posting has nothing to share yet.
+		expect(await (await post("/new", GOOD, cookie)).text()).not.toContain("data-share");
+	});
+
+	it("names a preview card of its own, not the site's, for when a post's link is pasted somewhere", async () => {
+		const path = await postBenchmark(await signIn("author"));
+		const text = await (await get(path)).text();
+		expect(text).toMatch(new RegExp(`<meta property="og:image" content="http://localhost${path}/card\\.png\\?v=[0-9a-f]{16}">`));
+		expect(text).toContain('<meta property="og:image:alt" content="Part-145 Regulation Q&amp;A. Best results: Model A 87.5.">');
+		expect(await (await get("/")).text()).toMatch(/og:image" content="http:\/\/localhost\/share\.png/);
+	});
+
+	it("draws the graph and the preview card as PNGs that other sites may show", async () => {
+		const path = await postBenchmark(await signIn("author"));
+		// Read by anyone, whatever fingerprint is on the end of the address.
+		for (const [address, width, height] of [
+			[pictureOn(await (await get(path)).text()), 1080, 810],
+			[`${path}/picture.png?v=old`, 1080, 810],
+			[`${path}/card.png`, 1200, 630],
+		] as const) {
+			const response = await get(address);
+			expect(response.status).toBe(200);
+			expect(response.headers.get("Content-Type")).toBe("image/png");
+			expect(response.headers.get("Cross-Origin-Resource-Policy")).toBe("cross-origin");
+			expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+			const file = new DataView(await response.arrayBuffer());
+			expect(file.getUint32(0)).toBe(0x89504e47);
+			expect([file.getUint32(16), file.getUint32(20)]).toEqual([width, height]);
+		}
+		expect((await get("/b/no-such-post/picture.png")).status).toBe(404);
+		expect((await post(`${path}/picture.png`, {})).status).toBe(405);
+	});
+
+	it("changes the picture's address when a result is added or removed", async () => {
+		const cookie = await signIn("author");
+		const path = await postBenchmark(cookie);
+		const before = pictureOn(await (await get(path)).text());
+		await addResult(cookie, path, "Model B", "91");
+		const after = await (await get(path, cookie)).text();
+		expect(pictureOn(after)).not.toBe(before);
+		const remove = after.match(/action="([^"]+\/results\/\d+\/delete)"/)?.[1];
+		expect((await post(remove ?? "", {}, cookie)).status).toBe(303);
+		expect(pictureOn(await (await get(path)).text())).not.toBe(pictureOn(after));
+	});
+
+	const POST: Benchmark = {
+		id: 7,
+		slug: "a-post",
+		user_id: 1,
+		name: "A post",
+		summary: "One sentence.",
+		description: "",
+		url: "",
+		task_count: 12,
+		metric: "% correct",
+		measure: "score",
+		unit: "",
+		better: "higher",
+		extras: [],
+		chart: "bars",
+		method: "",
+		timing: "",
+		created_at: "2026-01-01T00:00:00Z",
+		updated_at: "2026-01-01T00:00:00Z",
+		login: "someone",
+		author_name: null,
+		github_id: 1,
+		category_slug: "safety",
+		category_name: "Safety",
+		hue: 4,
+	};
+	const result = (model: string, score: number, more: Partial<Score> = {}): Score => ({
+		id: 0,
+		benchmark_id: 7,
+		model,
+		setting: "",
+		score,
+		extras: {},
+		runs: null,
+		low: null,
+		high: null,
+		run_date: null,
+		source_url: null,
+		...more,
+	});
+	const models = (scores: number[]) => scores.map((score, index) => result(`Model ${index + 1}`, score));
+	/** The words in a picture, without the drawing around them. */
+	const words = (svg: string) => svg.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+
+	it("puts everything the graph of a post says into the picture", () => {
+		const post: Benchmark = {
+			...POST,
+			method: "The complete list in the message.",
+			timing: "All tasks together.",
+			extras: [
+				{ slot: 1, name: "Faulty, found", unit: "of 24" },
+				{ slot: 3, name: "Time", unit: "s" },
+			],
+		};
+		const day = { run_date: "2026-01-02" };
+		const twelve = models([100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89]);
+		twelve[1] = result("Model 2", 99, { setting: "high thinking", extras: { "1": 23, "3": 30.5 }, ...day });
+		twelve[5] = result("Model 6", 95, { run_date: "2026-01-01" });
+		const text = words(graphSvg(post, twelve));
+		// All twelve models, not only the best few.
+		for (let n = 1; n <= 12; n++) expect(text).toContain(`Model ${n} `);
+		for (const said of ["One sentence.", "How it was run: The complete list in the message.", "What was timed: All tasks together."]) {
+			expect(text).toContain(said);
+		}
+		expect(text).toContain("Model 2 high thinking 99 23 of 24 30.5 s");
+		expect(text).toContain("Faulty, found Time");
+		expect(text).toContain("12 tasks · tested 2026-01-01 to 2026-01-02 · posted by @someone");
+		expect(text).not.toContain("more result");
+		// It stops at twenty, and says so.
+		expect(words(graphSvg(post, models(Array(23).fill(50))))).toContain("+ 3 more results · 12 tasks · posted by @someone");
+	});
+
+	it("draws the dots in the picture when the post shows a dot graph", () => {
+		const post: Benchmark = { ...POST, chart: "dots", extras: [{ slot: 1, name: "Cost per task", unit: "$" }] };
+		const scores = [result("Model A", 88, { extras: { "1": 0.9 } }), result("Model B", 81, { extras: { "1": 0.35 } }), result("Model C", 74)];
+		const svg = graphSvg(post, scores);
+		// Model C has no cost, so it is in the list only.
+		expect(svg.match(/<circle/g)).toHaveLength(2);
+		expect(words(svg)).toContain("Cost per task ($)");
+		expect(graphSvg({ ...post, chart: "bars" }, scores)).not.toContain("<circle");
+	});
+
+	it("says on the preview card how the test was run, and when results left out share first place", () => {
+		const card = (scores: number[]) => words(cardSvg({ ...POST, method: "Without the regulation." }, models(scores)));
+		expect(card([100])).toContain("Without the regulation.");
+		expect(card([100, 100, 100, 100, 100, 100, 100, 90])).toContain("+ 3 more results, 2 of them also 100 · 12 tasks");
+		expect(card([100, 90, 80, 70, 60, 50])).toContain("+ 1 more result · 12 tasks");
+		expect(card([100, 100, 100, 100, 100, 100])).toContain("+ 1 more result, also 100");
+		expect(card([100, 90])).not.toContain("more result");
+	});
+
+	it("keeps what people typed as text, and cuts what does not fit", () => {
+		const name = `<image href="https://evil.example/x.png"/> ${"Wide ".repeat(40)}`;
+		for (const draw of [graphSvg, cardSvg]) {
+			const svg = draw({ ...POST, name }, [result("<image/>", 50, { setting: "<image/>" })]);
+			expect(svg).not.toContain("<image");
+			expect(svg).toContain("&lt;image");
+			expect(svg).toContain("…</text>");
+			// Letters the font does not have are left out rather than drawn as empty boxes.
+			expect(draw({ ...POST, name: "Größe Őr ✈ 日本 test" }, [result("A", 50)])).toContain(">Größe Or test</text>");
+		}
+		// Two long names that differ only in their setting can still be told apart on the card.
+		const model = "A model with a very long name indeed 5.6 Preview";
+		const twice = cardSvg(POST, ["high", "low"].map((setting) => result(model, 50, { setting })));
+		expect(twice).toMatch(/>A model [^<]*… · high<\/text>/);
+		expect(twice).toMatch(/>A model [^<]*… · low<\/text>/);
+		const long = "A model with a very long name that goes on and on until nothing else fits beside it";
+		expect(words(graphSvg(POST, [result(long, 50, { setting: "high thinking" })]))).toMatch(/A model with [^·]*… high thinking 50/);
 	});
 });
